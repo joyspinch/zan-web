@@ -251,7 +251,7 @@ public partial class WebApp {
 
                 if (h2Upgrade != null && request.method == "PRI" && request.path == "*"
                     && request.version == "HTTP/2.0") {
-                    if (resources) { trace.EndResources(); resources = false; }
+                    if (resources && trace != null) { trace.EndResources(); resources = false; }
                     HttpDeadline.Disarm(watch);
                     framer.Consume(headerEnd);
                     await h2Upgrade(framer, this.maxBodyBytes, this.requestTimeoutMs, measure);
