@@ -4,10 +4,11 @@ version = "1.0.0"
 description = "Server web framework for Zan: WebApp/WebHost, Router, Controller and HTTP attributes, HttpContext, view rendering, validation, static files, API docs, menus, CSRF/rate-limit/permission plumbing, and WebSocket sessions — pure Zan, no native dependencies"
 author = "Zan Team"
 license = "MIT"
+capabilities = ["File", "Native", "Net", "Process"]
 
 [dependencies]
-Zan.Diagnostics = "^1.0.0"
-Zan.Json = "^1.0.0"
-Zan.Net = "^1.0.0"
-Zan.Security = "^1.0.0"
-Zan.Text = "^1.0.0"
+Zan.Diagnostics = { version = "^1.0.0", source = "github:joyspinch/zan-diagnostics#main" }
+Zan.Json = { version = "^1.0.0", source = "github:joyspinch/zan-json#main" }
+Zan.Net = { version = "^1.0.0", source = "github:joyspinch/zan-net#main" }
+Zan.Security = { version = "^1.0.0", source = "github:joyspinch/zan-security#main" }
+Zan.Text = { version = "^1.0.0", source = "github:joyspinch/zan-text#main" }
