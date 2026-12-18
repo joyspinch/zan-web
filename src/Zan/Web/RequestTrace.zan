@@ -408,7 +408,7 @@ public class RequestTrace {
                 // 首次失败提示一次，持续故障通过计数监测，不输出原始请求或异常。
                 if (!handled && previous == 0) {
                     try { Console.ErrorWriteLine("[request diagnostics] completion callback failed"); }
-                    catch { }
+                    catch { /* best-effort: ignore non-fatal transport send/flush failure */ }
                 }
             }
         }

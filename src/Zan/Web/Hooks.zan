@@ -50,7 +50,7 @@ public class Hooks {
         IRequestTraceSink trace = ctx.traceSink;
         string code = failure == null ? "NonException" : WebApp.RequestFailureCode(failure);
         if (stage >= 0 && trace != null) {
-            try { trace.Fail(stage, code); } catch { }
+            try { trace.Fail(stage, code); } catch { /* best-effort: isolate optional callback/listener failure */ }
         }
         WebApp.ReportFailure(trace, "web.after", code);
     }

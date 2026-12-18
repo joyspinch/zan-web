@@ -46,6 +46,7 @@ public partial class WebApp {
             int _s = await c.SendAsync(WebApp.SimpleResponse(503,
                 "Service Unavailable", "server is at capacity"));
         } catch (Exception _ignored) {
+            // best-effort: ignore non-fatal transport send/flush failure
         } finally {
             HttpDeadline.Disarm(watch);
             c.Close();

@@ -74,7 +74,7 @@ public partial class WebApp {
         IRequestTraceSink trace = ctx.traceSink;
         if (!ctx.Ended()) {
             if (trace != null) { trace.Fail(handlerStage, "no_response"); }
-            try { Console.WriteLine("[WebApp ERROR] handler produced no response"); } catch { }
+            try { Console.WriteLine("[WebApp ERROR] handler produced no response"); } catch { /* best-effort: ignore non-fatal log/telemetry write failure */ }
             this.RecordRequestError(ctx, "handler produced no response");
             errLogged = true;
             ctx.Status(500, "Internal Server Error");
@@ -448,16 +448,16 @@ public partial class WebApp {
             this.metricsSink.RecordError((long)WebApp.NowSeconds(),
                 ctx.Method() + " " + ctx.RoutePattern(), detail);
         } catch {
-            try { Console.ErrorWriteLine("[WebApp] failed to record request error"); } catch { }
+            try { Console.ErrorWriteLine("[WebApp] failed to record request error"); } catch { /* best-effort: ignore non-fatal transport send/flush failure */ }
         }
     }
 
     // Only fixed classifications and a numeric trace id may leave the request boundary.
     internal static void ReportFailure(IRequestTraceSink trace, string source, string code) {
         long id = 0L;
-        if (trace != null) { try { id = trace.Id(); } catch { } }
+        if (trace != null) { try { id = trace.Id(); } catch { /* best-effort: isolate optional callback/listener failure */ } }
         if (!ExceptionManager.Report(source, new Exception(code), id)) {
-            try { Console.WriteLine("[WebApp ERROR] " + source + " " + code); } catch { }
+            try { Console.WriteLine("[WebApp ERROR] " + source + " " + code); } catch { /* best-effort: ignore non-fatal log/telemetry write failure */ }
         }
     }
 
@@ -465,8 +465,8 @@ public partial class WebApp {
                                      Exception failure = null, bool endStage = false) {
         string code = failure == null ? "NonException" : WebApp.RequestFailureCode(failure);
         if (trace != null) {
-            try { trace.Fail(stage, code); } catch { }
-            if (endStage) { try { trace.End(stage); } catch { } }
+            try { trace.Fail(stage, code); } catch { /* best-effort: isolate optional callback/listener failure */ }
+            if (endStage) { try { trace.End(stage); } catch { /* best-effort: isolate optional callback/listener failure */ } }
         }
         bool logged = false;
         if (failure is ApiError) {
