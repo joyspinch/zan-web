@@ -1,0 +1,156 @@
+{
+  "async_catch_ownership_route": {
+    "arc": true,
+    "env": {
+      "ZAN_RT_HARD": "1"
+    },
+    "flags": [
+      "-g",
+      "--strict-runtime",
+      "--check-leaks",
+      "--arc-guard"
+    ],
+    "out": "tests/conformance/async_catch_ownership_route.out",
+    "src": "tests/conformance/async_catch_ownership_route.zan"
+  },
+  "csrf_guard": {
+    "arc": true,
+    "out": "tests/conformance/csrf_guard.out",
+    "src": "tests/conformance/csrf_guard.zan"
+  },
+  "http_params": {
+    "arc": true,
+    "out": "tests/conformance/http_params.out",
+    "src": "tests/conformance/http_params.zan"
+  },
+  "opt_wave15_enterprise": {
+    "arc": true,
+    "out": "tests/conformance/opt_wave15_enterprise.out",
+    "src": "tests/conformance/opt_wave15_enterprise.zan"
+  },
+  "opt_wave19_perf": {
+    "arc": true,
+    "out": "tests/conformance/opt_wave19_perf.out",
+    "src": "tests/conformance/opt_wave19_perf.zan"
+  },
+  "opt_wave32_core": {
+    "arc": true,
+    "out": "tests/conformance/opt_wave32_core.out",
+    "src": "tests/conformance/opt_wave32_core.zan"
+  },
+  "opt_wave38_core": {
+    "arc": true,
+    "out": "tests/conformance/opt_wave38_core.out",
+    "src": "tests/conformance/opt_wave38_core.zan"
+  },
+  "request_observer_lifecycle": {
+    "arc": true,
+    "out": "tests/conformance/request_observer_lifecycle.out",
+    "src": "tests/conformance/request_observer_lifecycle.zan"
+  },
+  "static_files_bounded": {
+    "arc": true,
+    "out": "tests/conformance/static_files_bounded.out",
+    "src": "tests/conformance/static_files_bounded.zan"
+  },
+  "strmap_dict": {
+    "arc": true,
+    "out": "tests/conformance/strmap_dict.out",
+    "src": "tests/conformance/strmap_dict.zan"
+  },
+  "web_cluster_scale": {
+    "arc": true,
+    "out": "tests/conformance/web_cluster_scale.out",
+    "src": "tests/conformance/web_cluster_scale.zan"
+  },
+  "web_cookie_headers": {
+    "arc": true,
+    "out": "tests/conformance/web_cookie_headers.out",
+    "src": "tests/conformance/web_cookie_headers.zan"
+  },
+  "web_enterprise_safety": {
+    "arc": true,
+    "out": "tests/conformance/web_enterprise_safety.out",
+    "src": "tests/conformance/web_enterprise_safety.zan"
+  },
+  "web_forwarded_headers": {
+    "arc": true,
+    "out": "tests/conformance/web_forwarded_headers.out",
+    "src": "tests/conformance/web_forwarded_headers.zan"
+  },
+  "web_framing": {
+    "arc": true,
+    "out": "tests/conformance/web_framing.out",
+    "src": "tests/conformance/web_framing.zan"
+  },
+  "web_geo_friendly": {
+    "arc": true,
+    "out": "tests/conformance/web_geo_friendly.out",
+    "src": "tests/conformance/web_geo_friendly.zan"
+  },
+  "web_https_http2": {
+    "arc": true,
+    "out": "tests/conformance/web_https_http2.out",
+    "src": "tests/conformance/web_https_http2.zan"
+  },
+  "web_parameter_recovery": {
+    "arc": true,
+    "out": "tests/conformance/web_parameter_recovery.out",
+    "src": "tests/conformance/web_parameter_recovery.zan"
+  },
+  "web_pipeline_hardening": {
+    "arc": true,
+    "out": "tests/conformance/web_pipeline_hardening.out",
+    "src": "tests/conformance/web_pipeline_hardening.zan"
+  },
+  "web_request_profile": {
+    "arc": true,
+    "out": "tests/conformance/web_request_profile.out",
+    "src": "tests/conformance/web_request_profile.zan"
+  },
+  "web_response_bodyless": {
+    "arc": true,
+    "out": "tests/conformance/web_response_bodyless.out",
+    "src": "tests/conformance/web_response_bodyless.zan"
+  },
+  "web_response_safety": {
+    "arc": true,
+    "out": "tests/conformance/web_response_safety.out",
+    "src": "tests/conformance/web_response_safety.zan"
+  },
+  "web_route_async_teardown": {
+    "arc": true,
+    "out": "tests/conformance/web_route_async_teardown.out",
+    "src": "tests/conformance/web_route_async_teardown.zan"
+  },
+  "web_route_duplicate_key": {
+    "arc": true,
+    "out": "tests/conformance/web_route_duplicate_key.out",
+    "src": "tests/conformance/web_route_duplicate_key.zan"
+  },
+  "web_route_readonly_intent": {
+    "arc": true,
+    "out": "tests/conformance/web_route_readonly_intent.out",
+    "src": "tests/conformance/web_route_readonly_intent.zan"
+  },
+  "web_sessions_lru_ttl": {
+    "arc": true,
+    "out": "tests/conformance/web_sessions_lru_ttl.out",
+    "src": "tests/conformance/web_sessions_lru_ttl.zan"
+  },
+  "web_shared_scope": {
+    "arc": true,
+    "out": "tests/conformance/web_shared_scope.out",
+    "src": "tests/conformance/web_shared_scope.zan"
+  },
+  "web_view_else": {
+    "arc": true,
+    "out": "tests/conformance/web_view_else.out",
+    "src": "tests/conformance/web_view_else.zan"
+  },
+  "web_ws_upgrade": {
+    "arc": true,
+    "out": "tests/conformance/web_ws_upgrade.out",
+    "src": "tests/conformance/web_ws_upgrade.zan"
+  }
+}
