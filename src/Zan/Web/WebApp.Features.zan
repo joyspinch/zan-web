@@ -63,10 +63,10 @@ public partial class WebApp {
     public bool HasRobots() { return this.robotsTxt != null || this.robotsSource != null; }
     public bool HasSitemap() { return this.sitemap != null || this.sitemapSource != null; }
 
-    public static async void HandleLlmsTxt(HttpContext ctx) { SeoRouter.HandleLlmsTxt(ctx); }
-    public static async void HandleLlmsFullTxt(HttpContext ctx) { SeoRouter.HandleLlmsFullTxt(ctx); }
-    public static async void HandleRobotsTxt(HttpContext ctx) { SeoRouter.HandleRobotsTxt(ctx); }
-    public static async void HandleSitemapXml(HttpContext ctx) { SeoRouter.HandleSitemapXml(ctx); }
+    public static async void HandleLlmsTxt(HttpContext ctx) { await SeoRouter.HandleLlmsTxt(ctx); }
+    public static async void HandleLlmsFullTxt(HttpContext ctx) { await SeoRouter.HandleLlmsFullTxt(ctx); }
+    public static async void HandleRobotsTxt(HttpContext ctx) { await SeoRouter.HandleRobotsTxt(ctx); }
+    public static async void HandleSitemapXml(HttpContext ctx) { await SeoRouter.HandleSitemapXml(ctx); }
 
     public string RenderPage(string name, ViewData data) {
         if (this.views == null) { return ""; }

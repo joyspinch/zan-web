@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 
 namespace Zan.Web;
 
@@ -16,6 +17,7 @@ public class WsHub {
     private Dictionary<WsSession, List<string>> sessionUsers;
     private Dictionary<WsSession, List<string>> sessionGroups;
     private IWsBackplane backplane;
+    private long lastSendTask;
 
     public WsHub() {
         this.userMap = new Dictionary<string, List<WsSession>>();
@@ -25,6 +27,7 @@ public class WsHub {
         this.sessionUsers = new Dictionary<WsSession, List<string>>();
         this.sessionGroups = new Dictionary<WsSession, List<string>>();
         this.backplane = null;
+        this.lastSendTask = 0;
     }
 
     public static WsHub Default() {
@@ -229,7 +232,7 @@ public class WsHub {
                 WsSession s = targets[i];
                 if (s == null) { continue; }
                 if (!s.Open()) { this.Unregister(s); continue; }
-                s.SendText(message);
+                this.lastSendTask = Task.Spawn(s.SendText(message));
             }
         }
     }
@@ -251,7 +254,7 @@ public class WsHub {
                 WsSession s = targets[i];
                 if (s == null) { continue; }
                 if (!s.Open()) { this.Unregister(s); continue; }
-                s.SendText(message);
+                this.lastSendTask = Task.Spawn(s.SendText(message));
             }
         }
     }
@@ -268,7 +271,7 @@ public class WsHub {
             WsSession s = targets[i];
             if (s == null) { continue; }
             if (!s.Open()) { this.Unregister(s); continue; }
-            s.SendText(message);
+            this.lastSendTask = Task.Spawn(s.SendText(message));
         }
     }
 
