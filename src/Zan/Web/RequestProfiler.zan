@@ -1,15 +1,11 @@
 using System;
 using System.Diagnostics;
 using Zan.Json;
-using System.Runtime.InteropServices;
 
 namespace Zan.Web;
 
 // Per-worker bounded history. The request path publishes one frozen record.
 public class RequestProfiler {
-    [DllImport("crt", EntryPoint = "zan_task_profile_process_start_unix_ms")]
-    private static extern long ReadProcessStart();
-
     private RequestTrace[] records;
     private long sequence;
     private int cursor;
@@ -25,7 +21,7 @@ public class RequestProfiler {
             throw new ArgumentException("Request profiler capacity must be between 1 and 100000");
         }
         this.records = new RequestTrace[capacity];
-        this.processStartUnixMs = RequestProfiler.ReadProcessStart();
+        this.processStartUnixMs = TaskProfiler.ProcessStartUnixMs();
         this.monoUs = Stopwatch.GetMicroseconds();
         this.unixMs = DateTime.UtcNow().ToUnixMilliseconds();
     }

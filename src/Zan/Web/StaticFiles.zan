@@ -431,6 +431,6 @@ public class StaticFiles {
             int c = rel[extStart + i] & 255;
             buf[i] = (byte)((c >= 65 && c <= 90) ? (c + 32) : c);
         }
-        return NativeMemory.GetString((nint)buf, 0, extLen);
+        return Buffer.GetString(buf, 0, extLen);
     }
 }

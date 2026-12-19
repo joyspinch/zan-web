@@ -48,7 +48,7 @@ public class Filter {
         byte[] buf = new byte[outLen];
         int prefixLen = firstCtrl - start;
         if (prefixLen > 0) {
-            NativeMemory.Copy((nint)buf, (nint)s + (nint)start, prefixLen);
+            Buffer.CopyString(s, start, buf, 0, prefixLen);
         }
         int di = prefixLen;
         for (int i = firstCtrl; i < end; i = i + 1) {
@@ -57,7 +57,7 @@ public class Filter {
             buf[di] = (byte)(c == 9 ? 32 : c);
             di = di + 1;
         }
-        return NativeMemory.GetString((nint)buf, 0, outLen);
+        return Buffer.GetString(buf, 0, outLen);
     }
 
     public static string Html(string s) {

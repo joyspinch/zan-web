@@ -76,10 +76,10 @@ public class HttpFormParser {
         int be;
         if (bs < ctLen && (contentType[bs] & 255) == 34) {
             bs = bs + 1;
-            be = NativeMemory.Find((nint)contentType, bs, 34, ctLen - bs);
+            be = Buffer.IndexOf(contentType, bs, ctLen - bs, 34);
             if (be < 0) { return; }
         } else {
-            be = NativeMemory.Find((nint)contentType, bs, 59, ctLen - bs);
+            be = Buffer.IndexOf(contentType, bs, ctLen - bs, 59);
             if (be < 0) { be = ctLen; }
             while (be > bs && ((contentType[be - 1] & 255) == 32 || (contentType[be - 1] & 255) == 9)) {
                 be = be - 1;
@@ -102,11 +102,10 @@ public class HttpFormParser {
         byte[] dbuf = new byte[rlen + 2];
         dbuf[0] = 45;
         dbuf[1] = 45;
-        NativeMemory.Copy((nint)dbuf + (nint)2, (nint)contentType + (nint)bs, rlen);
-        string delim = NativeMemory.GetString((nint)dbuf, 0, rlen + 2);
+        Buffer.CopyString(contentType, bs, dbuf, 2, rlen);
+        string delim = Buffer.GetString(dbuf, 0, rlen + 2);
         int n = body.Length;
         int dlen = rlen + 2;
-        nint bp = n > 0 ? (nint)body : 0;
         int pos = HttpFormParser.FindNextAnchoredBoundary(body, delim, 0);
         int parts = 0;
         while (pos >= 0 && parts < HttpFormParser.MaxMultipartParts) {
@@ -125,7 +124,7 @@ public class HttpFormParser {
             if (hb < 0 || hb + 4 > n) { break; }
             parts = parts + 1;
             int vStart = hb + 4;
-            string name = HttpFormParser.DispositionNameSlice(body, bp, after, vStart);
+            string name = HttpFormParser.DispositionNameSlice(body, after, vStart);
             int next = HttpFormParser.FindNextAnchoredBoundary(body, delim, vStart);
             if (name.Length > 0 && next > vStart) {
                 int vEnd = next;
@@ -140,7 +139,7 @@ public class HttpFormParser {
 
     public static string DispositionName(string head) {
         if (head == null || head.Length == 0) { return ""; }
-        return HttpFormParser.DispositionNameSlice(head, (nint)head, 0, head.Length);
+        return HttpFormParser.DispositionNameSlice(head, 0, head.Length);
     }
 
     private static bool MatchLower4(string s, int pos, int c0, int c1, int c2, int c3) {
@@ -159,17 +158,17 @@ public class HttpFormParser {
     }
 
     // 仅在 Content-Disposition 行内解析 name 参数，跳过 filename= 与 filename*= 文件段。
-    private static string DispositionNameSlice(string s, nint sp, int start, int end) {
+    private static string DispositionNameSlice(string s, int start, int end) {
         int dispStart = start;
         int dispEnd = end;
         int line = start;
         bool hasColon = false;
         bool foundDisp = false;
         while (line < end) {
-            int nl = NativeMemory.Find(sp, line, 10, end - line);
+            int nl = Buffer.IndexOf(s, line, end - line, 10);
             int lEnd = nl < 0 ? end : nl;
             if (lEnd > line && (s[lEnd - 1] & 255) == 13) { lEnd = lEnd - 1; }
-            int colon = NativeMemory.Find(sp, line, 58, lEnd - line);
+            int colon = Buffer.IndexOf(s, line, lEnd - line, 58);
             if (colon >= 0) {
                 hasColon = true;
                 if (colon - line == 19
@@ -188,7 +187,7 @@ public class HttpFormParser {
         int firstNameVal = -1;
         int p = dispStart;
         while (p < dispEnd) {
-            int eq = NativeMemory.Find(sp, p, 61, dispEnd - p);  // '='
+            int eq = Buffer.IndexOf(s, p, dispEnd - p, 61);  // '='
             if (eq < 0) { break; }
             // RFC 5987 filename*= 检测
             if (eq >= dispStart + 9 && (s[eq - 1] & 255) == 42
@@ -213,7 +212,7 @@ public class HttpFormParser {
         if (firstNameVal < 0) { return ""; }
         int qs = firstNameVal;
         if (qs < dispEnd && (s[qs] & 255) == 34) {
-            int qe = NativeMemory.Find(sp, qs + 1, 34, dispEnd - (qs + 1));
+            int qe = Buffer.IndexOf(s, qs + 1, dispEnd - (qs + 1), 34);
             if (qe < 0) { return ""; }
             return s.Substring(qs + 1, qe - qs - 1);
         }
@@ -249,15 +248,13 @@ public class HttpFormParser {
         int c0 = needle[0] & 255;
         int lo = (c0 >= 65 && c0 <= 90) ? (c0 + 32) : c0;
         int hi = (lo >= 97 && lo <= 122) ? (lo - 32) : lo;
-        nint hp = (nint)hay;
         int i = from;
         while (i < limit) {
             int hit;
             if (lo == hi) {
-                hit = NativeMemory.Find(hp, i, lo, limit - i);
+                hit = Buffer.IndexOf(hay, i, limit - i, (byte)lo);
             } else {
-                int rel = NativeMemory.IndexOfAny(hp + (nint)i, limit - i, (byte)lo, (byte)hi);
-                hit = rel < 0 ? -1 : (i + rel);
+                hit = Buffer.IndexOfAny(hay, i, limit - i, (byte)lo, (byte)hi);
             }
             if (hit < 0) { return -1; }
             int k = 1;
@@ -277,19 +274,20 @@ public class HttpFormParser {
 
     // 切片直解 URL 表单字段：无 '+'/'%' 时跳过 Encoding.UrlDecode 直接切片；
     // 含编码字节时单遍直解入 byte[]，消除 Substring + UrlDecode 二次分配。
-    private static string DecodeFormSlice(string s, nint sp, int start, int end) {
+    private static string DecodeFormSlice(string s, int start, int end) {
         int len = end - start;
         if (len <= 0) { return ""; }
-        int rel = NativeMemory.IndexOfAny(sp + (nint)start, len, 43, 37);  // '+' or '%'
-        if (rel < 0) {
+        int hit = Buffer.IndexOfAny(s, start, len, 43, 37);  // '+' or '%'
+        if (hit < 0) {
             return s.Substring(start, len);
         }
+        int rel = hit - start;
         byte[] outBuf = new byte[len];
         if (rel > 0) {
-            NativeMemory.Copy((nint)outBuf, sp + (nint)start, rel);
+            Buffer.CopyString(s, start, outBuf, 0, rel);
         }
         int di = rel;
-        int i = start + rel;
+        int i = hit;
         while (i < end) {
             int c = s[i] & 255;
             if (c == 43) {
@@ -314,25 +312,24 @@ public class HttpFormParser {
                 i = i + 1;
             }
         }
-        return NativeMemory.GetString((nint)outBuf, 0, di);
+        return Buffer.GetString(outBuf, 0, di);
     }
 
     public static void ParsePairs(string s, StrMap into) {
         if (s == null || into == null) { return; }
         int i = 0;
         int n = s.Length;
-        nint sp = n > 0 ? (nint)s : 0;
         int pairCount = 0;
         Dictionary<string, StringBuilder> arrayAcc = null;
         while (i < n && pairCount < 4096) {
-            int amp = NativeMemory.Find(sp, i, 38, n - i);  // '&'
+            int amp = Buffer.IndexOf(s, i, n - i, 38);  // '&'
             int e = amp < 0 ? n : amp;
-            int eq = e > i ? NativeMemory.Find(sp, i, 61, e - i) : -1;  // '='
+            int eq = e > i ? Buffer.IndexOf(s, i, e - i, 61) : -1;  // '='
             if (eq > i) {
                 pairCount = pairCount + 1;
                 bool isArr = (eq - i > 2) && (s[eq - 2] & 255) == 91 && (s[eq - 1] & 255) == 93;
-                string k = HttpFormParser.DecodeFormSlice(s, sp, i, isArr ? (eq - 2) : eq);
-                string v = HttpFormParser.DecodeFormSlice(s, sp, eq + 1, e);
+                string k = HttpFormParser.DecodeFormSlice(s, i, isArr ? (eq - 2) : eq);
+                string v = HttpFormParser.DecodeFormSlice(s, eq + 1, e);
                 if (!isArr) {
                     int kl = k.Length;
                     if (kl > 2 && (k[kl - 2] & 255) == 91 && (k[kl - 1] & 255) == 93) {

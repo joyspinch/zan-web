@@ -177,7 +177,7 @@ public class WsSession : IDisposable {
                 int sent = sr <= -2L ? (int)((-sr) - 2L) : (sr > 0L ? (int)sr : 0);
                 if (sent > 0 && sent <= want) {
                     int rem = want - sent;
-                    if (rem > 0) { NativeMemory.Copy((nint)this.writer.buf, (nint)this.writer.buf + (nint)sent, rem); }
+                    if (rem > 0) { Buffer.BlockCopy(this.writer.buf, sent, this.writer.buf, 0, rem); }
                     this.writer.len = rem;
                 }
                 if (this.writer.len == 0) {

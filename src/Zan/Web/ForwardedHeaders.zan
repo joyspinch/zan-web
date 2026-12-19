@@ -132,16 +132,15 @@ public class ForwardedHeaders {
         }
         if (request == null || request.parseStatus != 0) { return peer; }
         // 多行同名 XFF 拼接语义不一（各代理各取一行），出现即不信；
-        // 折行（obs-fold）同理。NativeMemory.Find 扫行 + 单遍定位唯一 XFF 值区间。
+        // 折行（obs-fold）同理。Buffer.IndexOf 扫行 + 单遍定位唯一 XFF 值区间。
         string raw = request.rawHeaders;
         int rlen = raw != null ? raw.Length : 0;
-        nint rawPtr = rlen > 0 ? (nint)raw : 0;
         int fields = 0;
         int xffStart = -1;
         int xffEnd = -1;
         int pos = 0;
         while (pos < rlen) {
-            int nl = NativeMemory.Find(rawPtr, pos, 10, rlen - pos);
+            int nl = Buffer.IndexOf(raw, pos, rlen - pos, 10);
             int lineEnd = nl < 0 ? rlen : nl;
             int lineStop = lineEnd;
             if (lineStop > pos && (raw[lineStop - 1] & 255) == 13) { lineStop = lineStop - 1; }
@@ -150,7 +149,7 @@ public class ForwardedHeaders {
                 if (c0 == 32 || c0 == 9) { return peer; }
                 // 仅首字节为 'x'/'X' 时才扫 ':' 并比对 "x-forwarded-for"，跳过 80%+ 非相关头行。
                 if (c0 == 120 || c0 == 88) {
-                    int colon = NativeMemory.Find(rawPtr, pos, 58, lineStop - pos);
+                    int colon = Buffer.IndexOf(raw, pos, lineStop - pos, 58);
                     if (colon >= 0 && ForwardedHeaders.IsXffName(raw, pos, colon)) {
                         fields = fields + 1;
                         if (fields > 1) { return peer; }
@@ -178,7 +177,7 @@ public class ForwardedHeaders {
         int hopCount = 0;
         int hp = xffStart;
         while (hp <= xffEnd) {
-            int comma = hp < xffEnd ? NativeMemory.Find(rawPtr, hp, 44, xffEnd - hp) : -1;
+            int comma = hp < xffEnd ? Buffer.IndexOf(raw, hp, xffEnd - hp, 44) : -1;
             int segEnd = comma < 0 ? xffEnd : comma;
             if (hopCount >= ForwardedHeaders.MaxHops) { return peer; }
             int hs = hp;
@@ -405,7 +404,7 @@ public class ForwardedHeaders {
             vp = ForwardedHeaders.WriteByteDec(v4b, vp, (w7 >> 8) & 255);
             v4b[vp] = 46; vp = vp + 1;
             vp = ForwardedHeaders.WriteByteDec(v4b, vp, w7 & 255);
-            return NativeMemory.GetString((nint)v4b, 0, vp);
+            return Buffer.GetString(v4b, 0, vp);
         }
         byte[] hex = new byte[39];
         ForwardedHeaders.WriteHex4(hex, 0, w0); hex[4] = 58;
@@ -416,7 +415,7 @@ public class ForwardedHeaders {
         ForwardedHeaders.WriteHex4(hex, 25, w5); hex[29] = 58;
         ForwardedHeaders.WriteHex4(hex, 30, w6); hex[34] = 58;
         ForwardedHeaders.WriteHex4(hex, 35, w7);
-        return NativeMemory.GetString((nint)hex, 0, 39);
+        return Buffer.GetString(hex, 0, 39);
     }
 
     // 含内嵌 IPv4 或 head/tail > 4 词的通用 IPv6 切片解析路径。

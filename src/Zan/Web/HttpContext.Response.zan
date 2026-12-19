@@ -390,10 +390,10 @@ public partial class HttpContext {
             if (bodyLen > 2147483591 - headLen) { bodyLen = 2147483591 - headLen; }
             int total = headLen + bodyLen;
             byte[] buf = HttpBufferPool.RentBytes(total);
-            NativeMemory.Copy((nint)buf, sb.BufferPtr(), headLen);
+            Buffer.CopyView(new StringView(sb.BufferPtr(), headLen), buf, 0);
             HttpBufferPool.Return(sb);
             if (bodyLen > 0) {
-                NativeMemory.Copy((nint)buf + headLen, (nint)this.bodyBytes, bodyLen);
+                Buffer.BlockCopy(this.bodyBytes, 0, buf, headLen, bodyLen);
             }
             this.responseBuf = buf;
             this.responseLen = total;
@@ -417,7 +417,7 @@ public partial class HttpContext {
             int blen = this.BodyLength();
             if (blen > 0 && slen > blen) { slen = slen - blen; }
         }
-        string res = NativeMemory.GetString(wire.ptr, 0, slen);
+        string res = wire.Slice(0, slen).ToString();
         this.ReleaseResponseBuf();
         return res;
     }

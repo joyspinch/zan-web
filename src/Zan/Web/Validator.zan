@@ -192,7 +192,7 @@ public class Validator {
             int start = 0;
             while (start < outLen && buf[start] == 46) { start = start + 1; }
             if (start >= outLen) { return "file"; }
-            result = NativeMemory.GetString((nint)buf, start, outLen - start);
+            result = Buffer.GetString(buf, start, outLen - start);
         }
         if (Validator.IsReservedWindowsName(result)) { return "file"; }
         return result;

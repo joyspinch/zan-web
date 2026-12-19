@@ -321,9 +321,9 @@ public class MenuBuilder {
         int c0 = s[0] & 255;
         if (c0 < 97 || c0 > 122) { return s; }
         byte[] buf = new byte[n];
-        NativeMemory.Copy((nint)buf, (nint)s, n);
+        Buffer.CopyString(s, buf, 0);
         buf[0] = (byte)(c0 - 32);
-        return NativeMemory.GetString((nint)buf, 0, n);
+        return Buffer.GetString(buf, 0, n);
     }
 
     public static bool Matches(string pattern, string path) {

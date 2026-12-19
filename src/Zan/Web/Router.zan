@@ -408,7 +408,7 @@ public class Router {
         if (outLen > 1 && (dst[outLen - 1] & 255) == 47) {
             outLen = outLen - 1;
         }
-        return NativeMemory.GetString((nint)buf, 0, outLen);
+        return Buffer.GetString(buf, 0, outLen);
     }
 
     private static Route LookupStatic(StaticRouteIndex idx, string method, string path) {
@@ -738,7 +738,7 @@ public class Router {
     // 模式不含 {param} 段（即无 '{'）时为静态路由。
     public static bool IsStatic(string pattern) {
         if (pattern == null || pattern.Length == 0) { return true; }
-        return NativeMemory.Find((nint)pattern, 0, 123, pattern.Length) < 0;
+        return Buffer.IndexOf(pattern, 0, pattern.Length, 123) < 0;
     }
 
     // 段数相等且逐段相等；利用预编译的 paramNames 零分配写入 into。

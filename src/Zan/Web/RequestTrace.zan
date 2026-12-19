@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using Zan.Json;
-using System.Runtime.InteropServices;
 
 namespace Zan.Web;
 
@@ -15,40 +14,7 @@ public class RequestTrace {
     private static const int MaxStages = 48;
     private static const int MaxLabelLength = 96;
 
-    [DllImport("crt", EntryPoint = "zan_task_profile_enable")]
-    internal static extern void EnableResources();
-
-    [DllImport("crt", EntryPoint = "zan_task_profile_begin")]
-    private static extern int BeginProfile(int flags);
-
-    [DllImport("crt", EntryPoint = "zan_task_profile_stage_id")]
-    private static extern long ProfileStageId();
-
-    [DllImport("crt", EntryPoint = "zan_task_profile_stage_set")]
-    private static extern void SetProfileStage(long id, int slot, int open);
-
-    [DllImport("crt", EntryPoint = "zan_task_profile_read_stage")]
-    private static extern int ReadProfileStage(nint report, int slot, ref long cpu, ref long bytes);
-
-    [DllImport("crt", EntryPoint = "zan_task_profile_read_execution")]
-    private static extern int ReadProfileExecution(nint report, int index, ref long tid,
-        ref long start, ref long elapsed, ref long cpu, ref long bytes);
-
-    [DllImport("crt", EntryPoint = "zan_task_profile_omitted_execution")]
-    private static extern long OmittedProfileExecution(nint report);
-
-    [DllImport("crt", EntryPoint = "zan_task_profile_end")]
-    private static extern nint EndProfile(ref long cpu, ref long bytes, ref long slices, ref long unfinished);
-
-    [DllImport("crt", EntryPoint = "zan_task_profile_read_wait")]
-    private static extern int ReadProfileWait(nint report, int index, ref nint file, ref int line,
-        ref int column, ref nint kind, ref long start, ref long elapsed);
-
-    [DllImport("crt", EntryPoint = "zan_task_profile_omitted_waits")]
-    private static extern long OmittedProfileWaits(nint report);
-
-    [DllImport("crt", EntryPoint = "zan_task_profile_release_report")]
-    private static extern void ReleaseProfile(nint report);
+    internal static void EnableResources() { TaskProfiler.Enable(); }
 
     // The names array guards mutation until both publication destinations are cleared.
     private weak RequestProfiler owner;
@@ -143,8 +109,8 @@ public class RequestTrace {
     internal bool BeginResources(bool recordExecution, bool recordStages = false) {
         int flags = recordExecution && this.owner != null ? 1 : 0;
         if (recordStages && this.owner != null) { flags = flags | 2; }
-        if (RequestTrace.BeginProfile(flags) != 1) { return false; }
-        if ((flags & 2) != 0) { this.profileStageId = RequestTrace.ProfileStageId(); }
+        if (!TaskProfiler.Begin(flags)) { return false; }
+        if ((flags & 2) != 0) { this.profileStageId = TaskProfiler.StageId(); }
         return true;
     }
 
@@ -153,7 +119,7 @@ public class RequestTrace {
         long bytes = 0;
         long slices = 0;
         long unfinished = 0;
-        nint report = RequestTrace.EndProfile(ref cpu, ref bytes, ref slices, ref unfinished);
+        nint report = TaskProfiler.End(ref cpu, ref bytes, ref slices, ref unfinished);
         if (report == 0) { return; }
         try {
             this.resourceState = 1;
@@ -168,7 +134,7 @@ public class RequestTrace {
                 this.CopyExecution(report);
             }
         } finally {
-            RequestTrace.ReleaseProfile(report);
+            TaskProfiler.ReleaseReport(report);
         }
     }
 
@@ -178,33 +144,33 @@ public class RequestTrace {
         for (int i = 0; i <= MaxStages; i = i + 1) {
             long cpu = -1;
             long bytes = -1;
-            RequestTrace.ReadProfileStage(report, i - 1, ref cpu, ref bytes);
+            TaskProfiler.ReadStage(report, i - 1, ref cpu, ref bytes);
             this.stageCpu[i] = cpu;
             this.stageBytes[i] = bytes;
         }
     }
 
     private void CopyWaits(nint report) {
-        this.omittedWaits = RequestTrace.OmittedProfileWaits(report);
-        nint file = 0;
-        nint kind = 0;
+        this.omittedWaits = TaskProfiler.OmittedWaits(report);
+        string file = "";
+        string kind = "";
         int line = 0;
         int column = 0;
         long start = 0;
         long elapsed = 0;
-        for (int i = 0; RequestTrace.ReadProfileWait(report, i, ref file, ref line, ref column,
-                ref kind, ref start, ref elapsed) == 1; i++) {
+        for (int i = 0; TaskProfiler.ReadWait(report, i, ref file, ref line, ref column,
+                ref kind, ref start, ref elapsed); i++) {
             if (this.waits == null) { this.waits = new List<RequestWait>(); }
-            this.waits.Add(new RequestWait(Marshal.PtrToStringUtf8(file), Marshal.PtrToStringUtf8(kind),
+            this.waits.Add(new RequestWait(file, kind,
                 line, column, start - this.startUs, elapsed));
         }
     }
 
     private void CopyExecution(nint report) {
-        this.omittedExecution = RequestTrace.OmittedProfileExecution(report);
+        this.omittedExecution = TaskProfiler.OmittedExecution(report);
         RequestExecutionSlice slice = new RequestExecutionSlice();
-        for (int i = 0; RequestTrace.ReadProfileExecution(report, i, ref slice.tid, ref slice.startUs,
-                ref slice.elapsedUs, ref slice.cpu, ref slice.bytes) == 1; i++) {
+        for (int i = 0; TaskProfiler.ReadExecution(report, i, ref slice.tid, ref slice.startUs,
+                ref slice.elapsedUs, ref slice.cpu, ref slice.bytes); i++) {
             if (this.execution == null) { this.execution = new List<RequestExecutionSlice>(); }
             this.execution.Add(slice);
         }
@@ -253,7 +219,7 @@ public class RequestTrace {
             if (!this.Recording()) { return -1; }
             this.sqlCalls = this.sqlCalls + 1;
             int stage = this.AddStage(operation, atUs);
-            if (this.profileStageId != 0) { RequestTrace.SetProfileStage(this.profileStageId, stage, 1); }
+            if (this.profileStageId != 0) { TaskProfiler.SetStage(this.profileStageId, stage, true); }
             return stage < 0 ? MaxStages : stage;
         }
     }
@@ -266,7 +232,7 @@ public class RequestTrace {
             this.sqlElapsedUs = this.sqlElapsedUs + end - start;
             if (failure != null) { this.sqlFailed = this.sqlFailed + 1; }
             if (stage < this.count) {
-                if (this.profileStageId != 0) { RequestTrace.SetProfileStage(this.profileStageId, stage, 0); }
+                if (this.profileStageId != 0) { TaskProfiler.SetStage(this.profileStageId, stage, false); }
                 this.ends[stage] = end;
                 if (failure != null) { this.failures[stage] = RequestTrace.LimitLabel(failure); }
             }
@@ -282,7 +248,7 @@ public class RequestTrace {
         lock (this.names) {
             if (!this.Recording()) { return -1; }
             int stage = this.AddStage(name, atUs);
-            if (live && this.profileStageId != 0) { RequestTrace.SetProfileStage(this.profileStageId, stage, 1); }
+            if (live && this.profileStageId != 0) { TaskProfiler.SetStage(this.profileStageId, stage, true); }
             return stage;
         }
     }
@@ -309,7 +275,7 @@ public class RequestTrace {
         if (stage < 0) { return; }
         lock (this.names) {
             if (this.Recording() && stage < this.count && this.ends[stage] == 0) {
-                if (this.profileStageId != 0) { RequestTrace.SetProfileStage(this.profileStageId, stage, 0); }
+                if (this.profileStageId != 0) { TaskProfiler.SetStage(this.profileStageId, stage, false); }
                 this.ends[stage] = atUs;
             }
         }
