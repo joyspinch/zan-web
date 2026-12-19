@@ -44,7 +44,7 @@ public class HttpUploadStreamer {
         int seq = uploadSeq != null ? uploadSeq.Increment() : 1;
         string tmp = Path.Combine(uploadDir, "upload_" + id + "_" + Convert.ToString(seq) + ".bin");
         // The name is random across workers and the open cannot replace an existing file.
-        ExclusiveFileWriter writer = ExclusiveFileWriter.CreateNew(tmp);
+        ExclusiveFileWriter? writer = ExclusiveFileWriter.CreateNew(tmp);
         if (writer == null) { return ""; }
         bool complete = false;
         try {
