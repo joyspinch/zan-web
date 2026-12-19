@@ -181,9 +181,12 @@ class OptWave15Enterprise {
         // 14. XML Parse (BOM, decl, PI, comment, CDATA, entities, CRLF/CR)
         string xmlSrc = "\uFEFF<?xml version=\"1.0\"?><?pi data?>\r\n<!-- note --><root a=\"1&amp;2\" b='x'>&lt;&gt;&quot;&apos;&#65;&#x4E2D;\r\nL2\rL3<![CDATA[<raw>&]]></root>";
         XmlDocument xdoc = XmlDocument.Parse(xmlSrc);
-        XmlNode xroot = xdoc.RootElement();
-        Check("xml_attr", xroot.Attr("a") == "1&2" && xroot.Attr("b") == "x");
-        Check("xml_text", xroot.InnerText() == "<>\"'A\u4E2D\nL2\nL3<raw>&");
+        XmlNode? xroot = xdoc.RootElement();
+        Check("xml_root", xroot != null);
+        if (xroot != null) {
+            Check("xml_attr", xroot.Attr("a") == "1&2" && xroot.Attr("b") == "x");
+            Check("xml_text", xroot.InnerText() == "<>\"'A\u4E2D\nL2\nL3<raw>&");
+        }
 
         // 15. QrBinarizer Denoise (2x2 small + 5x5 salt-and-pepper + corner tie-break)
         bool[] small = new bool[4];
