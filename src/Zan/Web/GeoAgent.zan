@@ -2,18 +2,15 @@ using System;
 
 namespace Zan.Web;
 
-/* GeoAgent -- 识别生成式 AI 搜索引擎爬虫与大模型请求，支持智能内容协商。 */
+/* GeoAgent -- 识别受允许的生成式 AI 搜索引擎爬虫与大模型请求，支持智能内容协商。 */
 public class GeoAgent {
-    /* 已知主流 AI 搜索与大模型爬虫标识（全部以小写比对）。 */
+    /* 受支持的已知 AI 搜索与大模型爬虫标识（全部以小写比对）。 */
     private static string[] aiBotSignatures = new string[] {
         "gptbot",
         "chatgpt-user",
         "chatgpt",
         "perplexitybot",
         "perplexity",
-        "claudebot",
-        "claude-web",
-        "anthropic-ai",
         "google-extended",
         "googleother",
         "bytespider",
@@ -47,12 +44,12 @@ public class GeoAgent {
         return true;
     }
 
-    /* 判断 User-Agent 是否命中已知生成式 AI 引擎爬虫（零分配单遍位掩码调度，替代 ToLower + 19 次 Contains）。 */
+    /* 判断 User-Agent 是否命中受允许的生成式 AI 引擎爬虫（零分配单遍位掩码调度）。 */
     public static bool IsAiBot(string userAgent) {
         if (userAgent == null) { return false; }
         int n = userAgent.Length;
         if (n < 5) { return false; }
-        // 17 条非冗余签名（chatgpt 覆盖 chatgpt-user，perplexity 覆盖 perplexitybot）首字母掩码：
+        // 14 条非冗余签名（chatgpt 覆盖 chatgpt-user，perplexity 覆盖 perplexitybot）首字母掩码：
         // a(0) b(1) c(2) d(3) f(5) g(6) m(12) o(14) p(15) => 0xD06F = 53359
         int limit = n - 5;
         for (int i = 0; i <= limit; i = i + 1) {
@@ -66,9 +63,6 @@ public class GeoAgent {
                     if (GeoAgent.MatchLowerTail(userAgent, i, "ccbot")) { return true; }
                 } else if (c1 == 104) {
                     if (rem >= 7 && GeoAgent.MatchLowerTail(userAgent, i, "chatgpt")) { return true; }
-                } else if (c1 == 108) {
-                    if (rem >= 9 && GeoAgent.MatchLowerTail(userAgent, i, "claudebot")) { return true; }
-                    if (rem >= 10 && GeoAgent.MatchLowerTail(userAgent, i, "claude-web")) { return true; }
                 } else if (c1 == 111) {
                     if (rem >= 9 && GeoAgent.MatchLowerTail(userAgent, i, "cohere-ai")) { return true; }
                 }
@@ -82,8 +76,6 @@ public class GeoAgent {
             } else if (c0 == 97) {  // 'a'
                 if (c1 == 109) {
                     if (rem >= 9 && GeoAgent.MatchLowerTail(userAgent, i, "amazonbot")) { return true; }
-                } else if (c1 == 110) {
-                    if (rem >= 12 && GeoAgent.MatchLowerTail(userAgent, i, "anthropic-ai")) { return true; }
                 } else if (c1 == 112) {
                     if (rem >= 17 && GeoAgent.MatchLowerTail(userAgent, i, "applebot-extended")) { return true; }
                 }
@@ -104,7 +96,7 @@ public class GeoAgent {
         return false;
     }
 
-    /* 内容协商判断：客户端是否期望接收 Markdown 或由 AI 引擎消费。 */
+    /* 内容协商判断：客户端是否期望接收 Markdown 或由受允许的 AI 引擎消费。 */
     public static bool WantsMarkdown(HttpContext ctx) {
         if (ctx == null) { return false; }
 
@@ -119,10 +111,9 @@ public class GeoAgent {
             if (accept.Contains("text/markdown")) { return true; }
         }
 
-        /* 3. 检查 User-Agent 是否为 AI 爬虫 */
+        /* 3. 检查 User-Agent 是否为受允许的 AI 爬虫 */
         string ua = ctx.Header("User-Agent");
         if (GeoAgent.IsAiBot(ua)) {
-            /* 如果没有特意指定必须只要 text/html，则对 AI 爬虫默认开启 Markdown 降级 */
             if (accept.Length == 0 || !accept.Contains("text/html") || accept.Contains("*/*")) {
                 return true;
             }

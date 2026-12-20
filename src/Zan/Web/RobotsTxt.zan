@@ -91,7 +91,15 @@ public class RobotsTxt {
         }
 
         /* 针对主流 AI 搜索引擎蜘蛛显式明确授权放行 */
-        string[] aiBots = new string[] { "GPTBot", "PerplexityBot", "ClaudeBot", "Google-Extended", "Bytespider" };
+        /* 针对协议明令禁止的爬虫显式输出 Disallow */
+        string[] blockedBots = new string[] { "ClaudeBot", "Claude-Web", "Claude-SearchBot", "Claude-User", "anthropic-ai" };
+        for (int b = 0; b < blockedBots.Length; b = b + 1) {
+            sb.Append("\nUser-agent: ");
+            sb.Append(blockedBots[b]);
+            sb.Append("\nDisallow: /\n");
+        }
+
+        string[] aiBots = new string[] { "GPTBot", "PerplexityBot", "Google-Extended", "Bytespider" };
         for (int k = 0; k < aiBots.Length; k = k + 1) {
             sb.Append("\nUser-agent: ");
             sb.Append(aiBots[k]);
