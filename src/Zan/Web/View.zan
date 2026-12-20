@@ -8,6 +8,7 @@ namespace Zan.Web;
 public class View {
     private static const int MaxTemplateDepth = 64;
     private static const int MaxDirDepth = 32;
+    private static const long MaxViewFileBytes = 16777216L;
     private Dictionary<string, List<VNode>> compiled;  // name -> parsed template
     private string dir;
     private bool devReload;  // dev only: re-read templates on each render
@@ -76,9 +77,22 @@ public class View {
             string fn = files[i];
             if (fn.Length > 5 && fn.Substring(fn.Length - 5, 5) == ".html") {
                 string stem = fn.Substring(0, fn.Length - 5);
-                string body = File.ReadAllText(d + "/" + fn);
-                View.PutInto(map, prefix + stem, body);
-                if (stem == "layout" && prefix.Length == 0) { View.PutInto(map, "layout", body); }
+                string full = d + "/" + fn;
+                string body = "";
+                bool ok = false;
+                try {
+                    long sz = File.GetSize64(full);
+                    if (sz >= 0L && sz <= View.MaxViewFileBytes) {
+                        body = File.ReadAllText(full);
+                        ok = true;
+                    }
+                } catch (Exception _ex) {
+                    ok = false;
+                }
+                if (ok) {
+                    View.PutInto(map, prefix + stem, body);
+                    if (stem == "layout" && prefix.Length == 0) { View.PutInto(map, "layout", body); }
+                }
             }
         }
         List<string> dirs = Directory.GetDirectories(d);
