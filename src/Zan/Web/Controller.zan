@@ -14,6 +14,9 @@ public class Controller {
     // GEO 响应头是否已下发（幂等标记）：SmartView 走 Markdown 分支与
     // View 走 HTML 分支时都会经过这里，重复下发会让 Link 头出现两条。
     protected bool geoHeadersApplied;
+    private List<LockLease> heldLocks;
+    private static LockManager localFallbackLocks;
+    private static object fallbackLockGate = new object();
 
     public void Bind(HttpContext c) {
         this.ctx = c;
@@ -36,13 +39,13 @@ public class Controller {
     // 控制器异步前置设置，支持重写以执行依赖准备工作。
     public virtual async bool OnBeforeAsync() { return this.OnBefore(); }
 
-    public void After() { this.OnAfter(); }
+    public void After() { try { this.OnAfter(); } finally { this.ReleaseHeldLocks(); } }
 
     // 动作后置同步快路径尝试：无需异步回滚时直接同步归还资源并返回 true。
     public virtual bool TryAfterSync() { return false; }
 
     // 动作后置异步清理钩子，释放事务或归还连接池资源。
-    public async void AfterAsync() { await this.OnAfterAsync(); }
+    public async void AfterAsync() { try { await this.OnAfterAsync(); } finally { this.ReleaseHeldLocks(); } }
 
     // 控制器异步后置清理，支持重写以处理资源回收。
     public virtual async void OnAfterAsync() { this.OnAfter(); }
@@ -170,6 +173,118 @@ public class Controller {
     }
 
     public void Ok(string data) { this.ctx.Api("0000", "ok", data); }
+
+    // ZxPHP 风格前置断言短路：条件为空或违规时立即抛受控 ApiError(400) 由顶层统一异常出口接管，消灭业务层深层 if/else 嵌套。
+    public void CheckEmpty(string val, string msg) {
+        if (val == null || val.Trim().Length == 0) {
+            throw new ApiError(400, ApiError.CodeBadInput, msg != null && msg.Length > 0 ? msg : "参数不能为空");
+        }
+    }
+
+    public void CheckEmpty(bool invalidCondition, string msg) {
+        if (invalidCondition) {
+            throw new ApiError(400, ApiError.CodeBadInput, msg != null && msg.Length > 0 ? msg : "参数校验不通过");
+        }
+    }
+
+    private LockManager ResolveLockManager() {
+        WebApp app = this.GetApp();
+        if (app != null) {
+            LockManager m = app.Locks();
+            if (m != null && m.IsReady()) { return m; }
+        }
+        if (Controller.localFallbackLocks == null) {
+            lock (Controller.fallbackLockGate) {
+                if (Controller.localFallbackLocks == null) {
+                    Controller.localFallbackLocks = LockManager.Owned();
+                }
+            }
+        }
+        return Controller.localFallbackLocks;
+    }
+
+    private static string FormatLockMessage(string tpl, long remainingMs) {
+        string msg = (tpl != null && tpl.Length > 0) ? tpl : "操作过于频繁，请 {#s} 秒后再试";
+        long sec = remainingMs > 0L ? ((remainingMs + 999L) / 1000L) : 1L;
+        if (sec < 1L) { sec = 1L; }
+        if (msg.IndexOf("{#s}") >= 0) {
+            msg = msg.Replace("{#s}", Convert.ToString(sec));
+        }
+        if (msg.IndexOf("{#e}") >= 0) {
+            msg = msg.Replace("{#e}", Convert.ToString(remainingMs > 0L ? remainingMs : 1000L));
+        }
+        return msg;
+    }
+
+    // ZxPHP 风格动态业务键防重入锁（支持用户维度与全局维度、{#s} 剩余秒数/{#e} 剩余毫秒占位模板与异常自动释放）。
+    public void LockKey(string bizKey, int ttlMs = 5000, string msgTemplate = "操作过于频繁，请 {#s} 秒后再试") {
+        string who = this.uid != null && this.uid.Length > 0 ? this.uid : (this.ctx != null ? this.ctx.ClientIp() : "");
+        if (who.Length == 0) { who = "_anon_"; }
+        string fullKey = "biz:u:" + who + ":" + (bizKey != null ? bizKey : "");
+        this.AcquireControllerLock(fullKey, ttlMs, msgTemplate);
+    }
+
+    public void LockGlobalKey(string bizKey, int ttlMs = 5000, string msgTemplate = "资源正忙，请 {#s} 秒后再试") {
+        string fullKey = "biz:g:" + (bizKey != null ? bizKey : "");
+        this.AcquireControllerLock(fullKey, ttlMs, msgTemplate);
+    }
+
+    private void AcquireControllerLock(string fullKey, int ttlMs, string msgTemplate) {
+        LockManager mgr = this.ResolveLockManager();
+        if (mgr == null || !mgr.IsReady()) { return; }
+        long effTtl = ttlMs > 0 ? (long)ttlMs : 5000L;
+        long remMs = 0L;
+        LockLease lease = null;
+        if (!mgr.TryAcquireKey(fullKey, effTtl, out remMs, out lease) || lease == null) {
+            long sec = remMs > 0L ? ((remMs + 999L) / 1000L) : 1L;
+            if (sec < 1L) { sec = 1L; }
+            if (this.ctx != null) {
+                this.ctx.SetHeader("Retry-After", Convert.ToString(sec));
+            }
+            throw new ApiError(429, "0429", Controller.FormatLockMessage(msgTemplate, remMs));
+        }
+        if (this.heldLocks == null) { this.heldLocks = new List<LockLease>(); }
+        this.heldLocks.Add(lease);
+    }
+
+    // 显式释放当前动作获取的业务锁；delayMs > 0 时原地改写共享内存到期戳延迟自愈释放（零后台协程防连点抖动）。
+    public void UnlockKey(int delayMs = 0) {
+        if (this.heldLocks == null || this.heldLocks.Count == 0) { return; }
+        LockManager mgr = this.ResolveLockManager();
+        long d = delayMs > 0 ? (long)delayMs : 0L;
+        for (int i = this.heldLocks.Count - 1; i >= 0; i = i - 1) {
+            if (mgr != null) { mgr.ReleaseKey(this.heldLocks[i], d); }
+        }
+        this.heldLocks.Clear();
+    }
+
+    public void ReleaseHeldLocks() {
+        this.UnlockKey(0);
+    }
+
+    public void OkEntity<T>(T item) {
+        if (item == null) {
+            this.Ok("null");
+            return;
+        }
+        JsonWriter w = new JsonWriter();
+        w.WriteEntity<T>(item);
+        this.Ok(w.ToJson());
+    }
+
+    public void OkList<T>(List<T> items) {
+        JsonWriter w = new JsonWriter();
+        w.WriteStartArray();
+        if (items != null) {
+            for (int i = 0; i < items.Count; i = i + 1) {
+                if (items[i] == null) { w.WriteNull(); }
+                else { w.WriteEntity<T>(items[i]); }
+            }
+        }
+        w.WriteEndArray();
+        this.Ok(w.ToJson());
+    }
+
 
     public void Fail(int status, string code, string msg) {
         throw new ApiError(status, code, msg);

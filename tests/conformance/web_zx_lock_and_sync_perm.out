@@ -1,0 +1,14 @@
+lm_acq1=true
+lm_contend=true
+lm_immediate_rel=true
+lm_delay_hold=true
+lm_self_healed=true
+ctrl_check_empty=400:名称必填
+ctrl_boom_msg=前置校验拦截
+ctrl_reacquire_after_boom=true
+ctrl_delay_contend=429:请 1 秒后再试
+sync_allow=200:sync_ok:u_admin:async=0
+sync_deny=403:async=0
+async_fallback=200:sync_ok:u_miss:async=1
+stats_recorded=true
+api_attr=POST|/api/items/save|保存商品|user|3000|4

@@ -152,5 +152,16 @@
     "arc": true,
     "out": "tests/conformance/web_ws_upgrade.out",
     "src": "tests/conformance/web_ws_upgrade.zan"
+  },
+  "web_zx_lock_and_sync_perm": {
+    "arc": true,
+    "flags": [
+      "-g",
+      "--strict-runtime",
+      "--check-leaks",
+      "--arc-guard"
+    ],
+    "out": "tests/conformance/web_zx_lock_and_sync_perm.out",
+    "src": "tests/conformance/web_zx_lock_and_sync_perm.zan"
   }
 }

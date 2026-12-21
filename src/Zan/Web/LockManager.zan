@@ -3,18 +3,18 @@ using System.Threading;
 
 namespace Zan.Web;
 
-// Request-lock registry: the typed replacement for the PHP "接口请求锁" pattern.
+// Request-lock registry: lock-free atomic sequence + SharedTable millisecond-expiry self-healing business-key locks.
 public class LockManager : IDisposable {
     private SharedTable table;
     private long ownerPrefix;
-    private long ownerSequence;
+    private AtomicInt ownerSequence;
     private long leaseMs;
 
     public LockManager() {
         long pid = (long)(Environment.ProcessId & 0x7FFFFF);
         if (pid == 0) { pid = 1; }
         this.ownerPrefix = pid << 40;
-        this.ownerSequence = 0;
+        this.ownerSequence = new AtomicInt(0);
         this.leaseMs = HttpLimits.DefaultTimeoutMs;
     }
 
@@ -27,11 +27,12 @@ public class LockManager : IDisposable {
         }
     }
 
-    // 新建锁表：65536 键位，单列 owner。
+    // 新建锁表：65536 键位，owner 租约列 + expire_ms 绝对到期毫秒戳列（支持竞争方 O(1) 读取剩余秒数 {#s}/{#e} 与延迟自愈解锁）。
     public static SharedTable NewTable() {
         SharedTable t = new SharedTable("", HttpLimits.DefaultSharedTableSlots);
         t.KeySize(HttpLimits.DefaultSharedTableKeyBytes);
         t.ColumnInt("owner");
+        t.ColumnInt("expire_ms");
         return t;
     }
 
@@ -62,6 +63,10 @@ public class LockManager : IDisposable {
         return tbl.OsHandle();
     }
 
+    public bool IsReady() {
+        return this.table != null;
+    }
+
     // 依 [Lock] 维度构锁键：
     // - "user" → "u:<principal>:<路由键>"（匿名者记 _anon_）
     // - "global" → "g:<路由键>"
@@ -82,26 +87,71 @@ public class LockManager : IDisposable {
         return scope + ":" + who + ":" + route.Key();
     }
 
+    private long NextOwnerId() {
+        long seq = (long)this.ownerSequence.Increment() & 0xFFFFFFFFFFL;
+        if (seq == 0L) { seq = (long)this.ownerSequence.Increment() & 0xFFFFFFFFFFL; }
+        return this.ownerPrefix | seq;
+    }
+
+    // 动态业务键加锁（无锁原子序号 + 共享表毫秒到期自愈）：
+    // 成功返回 true 及租约；已被占用返回 false 并通过 remainingMs 返回精确剩余毫秒（供 {#s}/{#e} 提示与 Retry-After）。
+    public bool TryAcquireKey(string key, long ttlMs, out long remainingMs, out LockLease lease) {
+        remainingMs = 0L;
+        lease = null;
+        if (key == null || key.Length == 0) { return false; }
+        SharedTable tbl = this.table;
+        if (tbl == null) { return false; }
+        long effTtl = ttlMs > 0L ? ttlMs : this.leaseMs;
+        long nowMs = DateTime.GetCurrentUnixMilliseconds();
+        long owner = this.NextOwnerId();
+        if (!tbl.TryAcquireLease(key, owner, -1, effTtl)) {
+            long expMs = tbl.GetInt(key, "expire_ms");
+            remainingMs = expMs > nowMs ? (expMs - nowMs) : 1000L;
+            return false;
+        }
+        bool _expSet = tbl.SetInt(key, "expire_ms", nowMs + effTtl);
+        lease = new LockLease(key, owner);
+        return true;
+    }
+
     // 取租约：键为空、表未就绪或键已被持有都返回 null。
     public LockLease TryAcquire(string key) {
-        if (key == null || key.Length == 0) { return null; }
+        long rem;
+        LockLease lease;
+        if (this.TryAcquireKey(key, this.leaseMs, out rem, out lease)) {
+            return lease;
+        }
+        return null;
+    }
+
+    public LockLease TryAcquire(string key, long ttlMs) {
+        long rem;
+        LockLease lease;
+        if (this.TryAcquireKey(key, ttlMs, out rem, out lease)) {
+            return lease;
+        }
+        return null;
+    }
+
+    // 释放租约：delayMs <= 0 立即释放；delayMs > 0 原地把共享内存槽位到期戳改写为 now + delayMs 自愈过期（零后台协程、防连点抖动）。
+    public void ReleaseKey(LockLease lease, long delayMs = 0) {
         SharedTable tbl = this.table;
-        if (tbl == null) { return null; }
-        long owner = 0;
-        lock (this) {
-            this.ownerSequence = this.ownerSequence + 1;
-            owner = this.ownerPrefix | (this.ownerSequence & 0xFFFFFFFFFFL);
+        if (lease == null || tbl == null) { return; }
+        string k = lease.Key();
+        if (delayMs > 0L) {
+            if (tbl.GetInt(k, "owner") == lease.Owner()) {
+                long nowMs = DateTime.GetCurrentUnixMilliseconds();
+                bool _set = tbl.SetInt(k, "expire_ms", nowMs + delayMs);
+                bool _exp = tbl.Expire(k, delayMs);
+            }
+            return;
         }
-        if (!tbl.TryAcquireLease(key, owner, -1, this.leaseMs)) {
-            return null;
-        }
-        return new LockLease(key, owner);
+        bool _clr = tbl.SetInt(k, "expire_ms", 0L);
+        tbl.ReleaseLease(k, lease.Owner());
     }
 
     // 释放租约（须为本持有者）；lease 为 null 或表未就绪时静默返回。
     public void Release(LockLease lease) {
-        SharedTable tbl = this.table;
-        if (lease == null || tbl == null) { return; }
-        tbl.ReleaseLease(lease.Key(), lease.Owner());
+        this.ReleaseKey(lease, 0L);
     }
 }

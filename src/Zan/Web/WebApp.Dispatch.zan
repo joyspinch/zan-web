@@ -66,7 +66,34 @@ public partial class WebApp {
     private bool CanGateSync(HttpContext ctx, Route route) {
         if (route == null || !route.NeedsAuth()) { return true; }
         if (ctx.Uid().Length == 0) { return true; }
+        if (this.syncPermissionResolver != null) {
+            bool _allowed = false;
+            return this.syncPermissionResolver(ctx.Uid(), route.Action(), out _allowed);
+        }
         return this.scopedPermissionResolver == null && this.permissionResolver == null;
+    }
+
+    private bool TryResolveGatePermSync(HttpContext ctx, Route route, out bool hasDecision, out bool allowed) {
+        hasDecision = false;
+        allowed = true;
+        if (route == null || !route.NeedsAuth() || ctx.Uid().Length == 0) {
+            hasDecision = true;
+            allowed = true;
+            return true;
+        }
+        if (this.syncPermissionResolver != null) {
+            if (this.syncPermissionResolver(ctx.Uid(), route.Action(), out allowed)) {
+                hasDecision = true;
+                return true;
+            }
+            return false;
+        }
+        if (this.scopedPermissionResolver == null && this.permissionResolver == null) {
+            hasDecision = true;
+            allowed = true;
+            return true;
+        }
+        return false;
     }
 
     private long FinalizeDispatchedRoute(HttpContext ctx, int rIdx, long startUs,
@@ -135,11 +162,16 @@ public partial class WebApp {
         if (principal.Length == 0) { principal = ctx.ClientIp(); }
         if (principal.Length == 0) { principal = "_unknown_"; }
         int lockStage = trace != null ? trace.Begin("request_lock") : -1;
-        LockLease lockLease = app.Locks().TryAcquire(LockManager.KeyFor(route, principal));
+        long ttlMs = route != null && route.LockTtlMs() > 0 ? (long)route.LockTtlMs() : 0L;
+        long remainingMs = 0L;
+        LockLease lockLease = null;
+        bool ok = app.Locks().TryAcquireKey(LockManager.KeyFor(route, principal), ttlMs, out remainingMs, out lockLease);
         if (trace != null) { trace.End(lockStage); }
-        if (lockLease == null) {
+        if (!ok || lockLease == null) {
             if (trace != null) { trace.Fail(lockStage, "already_in_progress"); }
-            ctx.SetHeader("Retry-After", "1");
+            long retrySec = remainingMs > 0L ? ((remainingMs + 999L) / 1000L) : 1L;
+            if (retrySec < 1L) { retrySec = 1L; }
+            ctx.SetHeader("Retry-After", Convert.ToString(retrySec));
             app.WriteError(ctx, 429, "Too Many Requests", "429", "request already in progress", keepAlive);
         }
         return lockLease;
@@ -405,7 +437,16 @@ public partial class WebApp {
         IRequestTraceSink trace = ctx.traceSink;
         int stage = trace != null ? trace.Begin("dispatch_gate") : -1;
         try {
-            return this.GateCheckPrefix(ctx, route, keepAlive);
+            if (!this.GateCheckPrefix(ctx, route, keepAlive)) { return false; }
+            if (route != null && route.NeedsAuth()) {
+                bool hasDec = false;
+                bool allowed = false;
+                if (!this.TryResolveGatePermSync(ctx, route, out hasDec, out allowed) || !hasDec || !allowed) {
+                    this.WriteError(ctx, 403, "Forbidden", "403", "insufficient permission", keepAlive);
+                    return false;
+                }
+            }
+            return true;
         } catch (Exception failure) {
             this.ApplyRequestFailure(ctx, trace, stage, failure);
         } catch {

@@ -17,6 +17,7 @@ public delegate void RequestDiagnosticsHandler(RequestTrace trace);
 public async delegate RobotsTxt RobotsSource();
 public async delegate bool ScopedPermissionFn(string uid, string action, object scope);
 public delegate void SyncHttpAction(HttpContext ctx);
+public delegate bool SyncPermissionFn(string uid, string action, out bool allowed);
 public delegate bool SyncHttpHandler(HttpContext ctx);
 internal delegate void WebActionFn();
 internal delegate void WebAppActionFn(WebApp app);

@@ -19,6 +19,8 @@ public class Router {
     private List<Route> flat;
     // 路由统计键元数据实体列表（结构化管理，消除平行列表）。
     private List<RouteStatEntry> statEntries;
+    private long[] statHashes;
+    private AtomicInt statActive;
     // 跨进程共享路由统计表（记录命中次数与总微秒耗时）。
     private SharedTable routeStats;
     // 跨进程共享路由属性查找表（服务器启动时一次性预装载，用于极速 O(1) 匹配与 404 判定）。
@@ -34,6 +36,8 @@ public class Router {
         this.regexArr = null;
         this.flat = new List<Route>();
         this.statEntries = new List<RouteStatEntry>();
+        this.statHashes = null;
+        this.statActive = new AtomicInt(0);
         this.routeStats = null;
         this.routeTable = null;
     }
@@ -78,12 +82,16 @@ public class Router {
 
     // 路由键哈希预计算与槽位映射。
     private void HashRouteKeys() {
+        int n = this.flat.Count;
         this.statEntries = new List<RouteStatEntry>();
-        for (int h = 0; h < this.flat.Count; h = h + 1) {
+        long[] hashes = new long[n];
+        for (int h = 0; h < n; h = h + 1) {
             string rk = this.flat[h].key;
             long hash = SharedTable.Hash(rk);
             this.statEntries.Add(new RouteStatEntry(rk, hash));
+            hashes[h] = hash;
         }
+        this.statHashes = hashes;
     }
 
     // 新建统计表：每路由一行，hits 与 total_us 两列（容量为路由数+4）。
@@ -175,26 +183,40 @@ public class Router {
         }
     }
 
-    // 与 RecordHit/Stats 同锁，停机时仍在收尾的请求不会读到已关闭的映射。
+    // 停机关闭共享表前先摘除指针并排空无锁在途写者，杜绝悬垂访问同时消除每请求全局互斥锁。
     public void CloseShared() {
+        SharedTable closingStats = null;
         lock (this) {
             if (this.routeTable != null) {
                 this.routeTable.Dispose();
                 this.routeTable = null;
             }
-            if (this.routeStats != null) {
-                this.routeStats.Close();
-                this.routeStats = null;
+            closingStats = this.routeStats;
+            this.routeStats = null;
+        }
+        if (closingStats != null) {
+            int spin = 0;
+            while (this.statActive.Load() > 0 && spin < 500) {
+                Thread.Sleep(1);
+                spin = spin + 1;
             }
+            closingStats.Close();
         }
     }
 
     public void RecordHit(int idx, long us) {
-        lock (this) {
-            if (this.routeStats == null || idx < 0 || idx >= this.statEntries.Count) { return; }
-            long key = this.statEntries[idx].Hash();
-            this.routeStats.IncrementAt(key, "hits", 1);
-            this.routeStats.IncrementAt(key, "total_us", us);
+        SharedTable tbl = this.routeStats;
+        long[] hashes = this.statHashes;
+        if (tbl == null || hashes == null || idx < 0 || idx >= hashes.Length) { return; }
+        this.statActive.Increment();
+        try {
+            if (this.routeStats == tbl) {
+                long key = hashes[idx];
+                tbl.IncrementAt(key, "hits", 1);
+                tbl.IncrementAt(key, "total_us", us);
+            }
+        } finally {
+            this.statActive.Decrement();
         }
     }
 

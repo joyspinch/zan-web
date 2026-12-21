@@ -1,0 +1,166 @@
+using System;
+using System.Threading;
+using Zan.Net.Http;
+using Zan.Web;
+
+class LockDemoController : Controller {
+    public void RunCheckAndLock(string name, bool holdDelay) {
+        this.CheckEmpty(name, "名称必填");
+        this.LockKey("order:42", 2000, "请 {#s} 秒后再试");
+        this.Ok("{\"saved\":true}");
+        if (holdDelay) {
+            this.UnlockKey(180);
+        }
+    }
+
+    public void RunBoomAfterLock() {
+        this.LockGlobalKey("pay:99", 5000, "支付锁占用 {#s} 秒");
+        this.CheckEmpty(true, "前置校验拦截");
+    }
+}
+
+class Program {
+    static int syncPermCalls = 0;
+    static int asyncPermCalls = 0;
+
+    static bool TryPermSync(string uid, string action, out bool allowed) {
+        Program.syncPermCalls = Program.syncPermCalls + 1;
+        if (uid == "u_miss") {
+            allowed = false;
+            return false;
+        }
+        allowed = (uid == "u_admin" && action == "order.audit");
+        return true;
+    }
+
+    static async bool PermAsyncFallback(string uid, string action) {
+        Program.asyncPermCalls = Program.asyncPermCalls + 1;
+        await Task.Delay(1);
+        return uid == "u_miss" && action == "order.audit";
+    }
+
+    static void FastAuditSync(HttpContext ctx) {
+        ctx.Text("sync_ok:" + ctx.Uid());
+    }
+
+    static async int Run() {
+        // 1. LockManager TryAcquireKey + ReleaseKey(delayMs) self-healing lease
+        LockManager lm = LockManager.Owned();
+        long rem1 = 0L;
+        LockLease l1 = null;
+        bool ok1 = lm.TryAcquireKey("biz:1", 3000L, out rem1, out l1);
+        Console.WriteLine("lm_acq1=" + (ok1 && l1 != null ? "true" : "false"));
+
+        long rem2 = 0L;
+        LockLease l2 = null;
+        bool ok2 = lm.TryAcquireKey("biz:1", 3000L, out rem2, out l2);
+        Console.WriteLine("lm_contend=" + (!ok2 && rem2 > 0L && rem2 <= 3000L ? "true" : "false"));
+
+        lm.ReleaseKey(l1, 0L);
+        bool ok3 = lm.TryAcquireKey("biz:1", 3000L, out rem2, out l2);
+        Console.WriteLine("lm_immediate_rel=" + (ok3 && l2 != null ? "true" : "false"));
+
+        lm.ReleaseKey(l2, 160L);
+        LockLease lEarly = null;
+        bool okEarly = lm.TryAcquireKey("biz:1", 3000L, out rem2, out lEarly);
+        Console.WriteLine("lm_delay_hold=" + (!okEarly && rem2 > 0L && rem2 <= 200L ? "true" : "false"));
+
+        Thread.Sleep(210);
+        LockLease lHealed = null;
+        bool okHealed = lm.TryAcquireKey("biz:1", 3000L, out rem2, out lHealed);
+        Console.WriteLine("lm_self_healed=" + (okHealed && lHealed != null ? "true" : "false"));
+        lm.ReleaseKey(lHealed, 0L);
+        lm.Dispose();
+
+        // 2. Controller CheckEmpty + LockKey/LockGlobalKey/UnlockKey + automatic After() cleanup
+        WebApp app = new WebApp("127.0.0.1", 0);
+        app.UseSessions();
+        string tokAdmin = app.Sessions().Issue("u_admin", 0, 3600);
+        string tokDenied = app.Sessions().Issue("u_guest", 0, 3600);
+        string tokMiss = app.Sessions().Issue("u_miss", 0, 3600);
+        app.SyncPermissionResolver(Program.TryPermSync);
+        app.PermissionResolver(Program.PermAsyncFallback);
+        app.GetSync("/api/audit", Program.FastAuditSync).Named("order.audit").Auth().Lock("user").LockMs(2500);
+        app.InitStats();
+
+        HttpRequest cReq1 = HttpRequest.Parse("POST /api/order HTTP/1.1\r\nHost: t\r\n\r\n");
+        HttpContext cCtx1 = new HttpContext(cReq1, "127.0.0.1");
+        cCtx1.SetApp(app);
+        cCtx1.SetUid("u_admin");
+        LockDemoController ctrl1 = new LockDemoController();
+        ctrl1.Bind(cCtx1);
+        string emptyErr = "";
+        try { ctrl1.RunCheckAndLock("   ", false); }
+        catch (ApiError e) { emptyErr = Convert.ToString(e.Status()) + ":" + e.Message; }
+        Console.WriteLine("ctrl_check_empty=" + emptyErr);
+
+        // Exception after LockGlobalKey must release in After()
+        string boomErr = "";
+        try { ctrl1.RunBoomAfterLock(); }
+        catch (ApiError e) { boomErr = e.Message; }
+        finally { ctrl1.After(); }
+        Console.WriteLine("ctrl_boom_msg=" + boomErr);
+
+        // Re-acquiring global lock immediately succeeds because After() released it
+        LockDemoController ctrl2 = new LockDemoController();
+        ctrl2.Bind(cCtx1);
+        string boomErr2 = "";
+        try { ctrl2.RunBoomAfterLock(); }
+        catch (ApiError e) { boomErr2 = e.Message; }
+        finally { ctrl2.After(); }
+        Console.WriteLine("ctrl_reacquire_after_boom=" + (boomErr2 == "前置校验拦截" ? "true" : "false"));
+
+        // Delay unlock blocks immediate retry with formatted {#s} and Retry-After
+        ctrl2.RunCheckAndLock("phone", true);
+        ctrl2.After();
+
+        HttpContext cCtxContend = new HttpContext(cReq1, "127.0.0.1");
+        cCtxContend.SetApp(app);
+        cCtxContend.SetUid("u_admin");
+        LockDemoController ctrlContend = new LockDemoController();
+        ctrlContend.Bind(cCtxContend);
+        string lockErr = "";
+        try { ctrlContend.RunCheckAndLock("phone", false); }
+        catch (ApiError e) { lockErr = Convert.ToString(e.Status()) + ":" + e.Message; }
+        finally { ctrlContend.After(); }
+        Console.WriteLine("ctrl_delay_contend=" + lockErr);
+
+        // 3. WebApp SyncPermissionResolver zero-coroutine hit, 403 deny, async miss fallback, and lock-free RecordHit
+        HttpRequest rAdmin = HttpRequest.Parse(
+            "GET /api/audit HTTP/1.1\r\nHost: t\r\nAuthorization: Bearer " + tokAdmin + "\r\n\r\n");
+        HttpResponse respAdmin = await app.DispatchRequest(rAdmin);
+        Console.WriteLine("sync_allow=" + Convert.ToString(respAdmin.statusCode) + ":" + respAdmin.body
+            + ":async=" + Convert.ToString(Program.asyncPermCalls));
+
+        HttpRequest rDenied = HttpRequest.Parse(
+            "GET /api/audit HTTP/1.1\r\nHost: t\r\nAuthorization: Bearer " + tokDenied + "\r\n\r\n");
+        HttpResponse respDenied = await app.DispatchRequest(rDenied);
+        Console.WriteLine("sync_deny=" + Convert.ToString(respDenied.statusCode)
+            + ":async=" + Convert.ToString(Program.asyncPermCalls));
+
+        HttpRequest rMiss = HttpRequest.Parse(
+            "GET /api/audit HTTP/1.1\r\nHost: t\r\nAuthorization: Bearer " + tokMiss + "\r\n\r\n");
+        HttpResponse respMiss = await app.DispatchRequest(rMiss);
+        Console.WriteLine("async_fallback=" + Convert.ToString(respMiss.statusCode) + ":" + respMiss.body
+            + ":async=" + Convert.ToString(Program.asyncPermCalls));
+
+        string statsJson = app.Router().StatsJson();
+        Console.WriteLine("stats_recorded=" + (statsJson.IndexOf("\"count\":2") >= 0 ? "true" : "false"));
+
+        ApiAttribute apiAttr = new ApiAttribute("POST", "/api/items/save", "保存商品");
+        apiAttr.Lock = "user";
+        apiAttr.LockMs = 3000;
+        apiAttr.Perm = PermBit.Update;
+        Console.WriteLine("api_attr=" + apiAttr.Method + "|" + apiAttr.Path + "|" + apiAttr.Title + "|" + apiAttr.Lock + "|" + Convert.ToString(apiAttr.LockMs) + "|" + Convert.ToString((int)apiAttr.Perm));
+
+        respAdmin.Dispose();
+        respDenied.Dispose();
+        respMiss.Dispose();
+        app.Dispose();
+        return 0;
+    }
+
+    static void Main() {
+        int _r = await Program.Run();
+    }
+}

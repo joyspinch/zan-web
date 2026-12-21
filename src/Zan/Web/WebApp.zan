@@ -42,6 +42,7 @@ public partial class WebApp : IDisposable {
     private AuthFn authResolver;
     private PermissionFn permissionResolver;
     private ScopedPermissionFn scopedPermissionResolver;
+    private SyncPermissionFn syncPermissionResolver;
     private ServerMetrics metrics;
     private IWebMetricsSink metricsSink;
     private RequestProfiler requestProfiler;
@@ -120,6 +121,7 @@ public partial class WebApp : IDisposable {
         this.healthDrainFn = null;
         this.authResolver = null;
         this.permissionResolver = null;
+        this.syncPermissionResolver = null;
         this.metrics = null;
         this.metricsSink = null;
         this.requestProfiler = null;
@@ -529,6 +531,12 @@ public partial class WebApp : IDisposable {
     public WebApp ScopedPermissionResolver(ScopedPermissionFn fn) {
         this.scopedPermissionResolver = fn;
         this.permissionResolver = null;
+        return this;
+    }
+
+    // 同步共享内存权限快路径解析器：返回 true 表示缓存已命中并给出 allowed 终判（全程走 TryDispatchSync 零协程帧分配）；返回 false 回退异步回填。
+    public WebApp SyncPermissionResolver(SyncPermissionFn fn) {
+        this.syncPermissionResolver = fn;
         return this;
     }
 

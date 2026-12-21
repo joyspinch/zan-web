@@ -1,0 +1,43 @@
+using System;
+
+namespace Zan.Web;
+
+// 极简统一端点声明特性（吸收 ZxPHP 单注释收口设计）：
+// 一处完成路由路径、HTTP 动词、标题、菜单挂载、图标分组、RBAC 权限位、鉴权策略、并发互斥锁与毫秒超时的全量声明，
+// 消除传统 [HttpPost] + [Route] + [Custom] + [Description] 四层堆叠样板。
+public class ApiAttribute : Attribute {
+    public string Title = "";
+    public string Method = "";
+    public string Path = "";
+    public bool Menu = false;
+    public bool IsMenu = false;
+    public string Group = "";
+    public string Icon = "";
+    public int Rank = 0;
+    public PermBit Perm = (PermBit)0;
+    public CustomAuthorization Auth = CustomAuthorization.Login;
+    public CustomAuthorization Authorization = CustomAuthorization.Login;
+    public string Lock = "";
+    public int LockMs = 0;
+    public int ApiMax = 0;
+    public bool Upload = false;
+    public bool ReadOnly = false;
+    public bool Tx = false;
+
+    public ApiAttribute() { }
+
+    public ApiAttribute(string title) {
+        this.Title = title != null ? title : "";
+    }
+
+    public ApiAttribute(string method, string title) {
+        this.Method = method != null ? method : "";
+        this.Title = title != null ? title : "";
+    }
+
+    public ApiAttribute(string method, string path, string title) {
+        this.Method = method != null ? method : "";
+        this.Path = path != null ? path : "";
+        this.Title = title != null ? title : "";
+    }
+}

@@ -61,4 +61,28 @@ public class StrMap {
         if (this.map == null || key == null) { return; }
         this.map.Remove(key);
     }
+
+    // 零中间列表直接将当前键值映射写出为 JSON 对象（由编译器 foreach 原地遍历底层哈希槽）。
+    public void WriteJsonObject(Zan.Json.JsonWriter w) {
+        if (w == null) { return; }
+        w.WriteStartObject();
+        if (this.map != null) {
+            foreach (string k in this.map) {
+                string v = "";
+                this.map.TryGetValue(k, out v);
+                w.WriteProperty(k, v != null ? v : "");
+            }
+        }
+        w.WriteEndObject();
+    }
+
+    public List<string> Keys() {
+        List<string> ks = new List<string>();
+        if (this.map != null) {
+            foreach (string k in this.map) {
+                ks.Add(k);
+            }
+        }
+        return ks;
+    }
 }

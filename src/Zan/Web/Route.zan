@@ -33,6 +33,7 @@ public class Route {
     private bool needsLogin;  // Authorization = Login: a resolved user is required
     private bool needsAuth;
     private string lockScope;  // [Lock]  request lock: "" none | "user" | "global"
+    private int lockTtlMs;
     private bool streamUpload;
     // [Menu] 在管理菜单展示本路由；节与文案来自 URL 和 [Description]。
     private bool inMenu;
@@ -100,6 +101,7 @@ public class Route {
         this.needsLogin = false;
         this.needsAuth = false;
         this.lockScope = "";
+        this.lockTtlMs = 0;
         this.streamUpload = false;
         this.inMenu = false;
         this.docParams = new List<ApiParam>();
@@ -135,6 +137,7 @@ public class Route {
         this.needsLogin = false;
         this.needsAuth = false;
         this.lockScope = "";
+        this.lockTtlMs = 0;
         this.streamUpload = false;
         this.inMenu = false;
         this.docParams = new List<ApiParam>();
@@ -184,6 +187,10 @@ public class Route {
             Route.defaultLockAcquire = WebApp.TryAcquireRouteLock;
             Route.defaultLockRelease = WebApp.ReleaseRouteLock;
         }
+        return this;
+    }
+    public Route LockMs(int ms) {
+        this.lockTtlMs = ms > 0 ? ms : 0;
         return this;
     }
     // 请求体流式写盘而非驻留内存（大文件上传）。
@@ -249,6 +256,7 @@ public class Route {
     public bool NeedsLogin() { return this.needsLogin; }
     public bool NeedsAuth() { return this.needsAuth; }
     public string LockScope() { return this.lockScope; }
+    public int LockTtlMs() { return this.lockTtlMs; }
     public bool StreamUpload() { return this.streamUpload; }
     public bool InMenu() { return this.inMenu; }
     public List<ApiParam> DocParams() { return this.docParams; }
