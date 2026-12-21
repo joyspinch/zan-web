@@ -4,7 +4,7 @@ namespace_layout = "directory"
 version = "1.0.0"
 description = "Server web framework for Zan: WebApp/WebHost, Router, Controller and HTTP attributes, HttpContext, view rendering, validation, static files, API docs, menus, CSRF/rate-limit/permission plumbing, and WebSocket sessions — pure Zan, no native dependencies"
 author = "Zan Team"
-license = "MIT"
+license = "LicenseRef-Zan-MIT-Custom"
 capabilities = ["File", "Net", "Process"]
 
 [dependencies]
