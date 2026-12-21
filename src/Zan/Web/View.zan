@@ -47,10 +47,11 @@ public class View {
         List<VNode> nodes = View.Compile(body);
         lock (this) {
             Dictionary<string, List<VNode>> next = new Dictionary<string, List<VNode>>();
-            List<string> existingKeys = this.compiled.Keys;
-            for (int i = 0; i < existingKeys.Count; i = i + 1) {
-                string k = existingKeys[i];
-                next.Add(k, this.compiled[k]);
+            foreach (string k in this.compiled) {
+                List<VNode> existingNodes = null;
+                if (this.compiled.TryGetValue(k, out existingNodes)) {
+                    next.Add(k, existingNodes);
+                }
             }
             if (next.ContainsKey(key)) {
                 next[key] = nodes;

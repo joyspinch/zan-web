@@ -373,10 +373,11 @@ public class HttpFormParser {
             i = e + 1;
         }
         if (arrayAcc != null) {
-            List<string> keys = arrayAcc.Keys;
-            for (int ki = 0; ki < keys.Count; ki = ki + 1) {
-                string key = keys[ki];
-                into.Set(key, arrayAcc[key].ToString());
+            foreach (string key in arrayAcc) {
+                StringBuilder accSb = null;
+                if (arrayAcc.TryGetValue(key, out accSb) && accSb != null) {
+                    into.Set(key, accSb.ToString());
+                }
             }
         }
     }

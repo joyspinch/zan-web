@@ -343,9 +343,28 @@ public partial class HttpContext : IDisposable {
         return doc != null ? doc.PathStr(path, dflt) : dflt;
     }
 
+    public double JsonDouble(string path, double dflt) {
+        JsonDoc doc = this.JsonDoc();
+        return doc != null ? doc.GetDouble(path, dflt) : dflt;
+    }
+
     public bool JsonBool(string path, bool dflt) {
         JsonDoc doc = this.JsonDoc();
         return doc != null ? doc.PathBool(path, dflt) : dflt;
+    }
+
+    public string JsonIn(string path, string dflt) { return this.JsonStr(path, dflt); }
+    public int JsonIn(string path, int dflt) { return this.JsonInt(path, dflt); }
+    public long JsonIn(string path, long dflt) { return this.JsonLong(path, dflt); }
+    public double JsonIn(string path, double dflt) { return this.JsonDouble(path, dflt); }
+    public bool JsonIn(string path, bool dflt) { return this.JsonBool(path, dflt); }
+
+    public bool TryBody<T>(out T result) {
+        return Zan.Json.Json.TryDeserialize<T>(this.request != null ? this.request.body : "", out result);
+    }
+
+    public T Body<T>() {
+        return Zan.Json.Json.Deserialize<T>(this.request != null ? this.request.body : "");
     }
 
     public string InputString(string name) { return this.InRaw(name); }
@@ -468,6 +487,15 @@ public partial class HttpContext : IDisposable {
     }
     public double InDouble(string name, double def) { return Filter.ToDouble(this.InRaw(name), def); }
     public bool InBool(string name, bool def) { return Filter.ToBool(this.InRaw(name), def); }
+
+    public string In(string name, string def) {
+        string v = this.In(name);
+        return v.Length > 0 ? v : def;
+    }
+    public int In(string name, int def) { return this.InInt(name, def); }
+    public long In(string name, long def) { return this.InLong(name, def); }
+    public double In(string name, double def) { return this.InDouble(name, def); }
+    public bool In(string name, bool def) { return this.InBool(name, def); }
 
     public bool HasIn(string name) {
         if (this.form != null && this.form.Has(name)) { return true; }

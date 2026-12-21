@@ -5,7 +5,7 @@ using System;
 namespace Zan.Web;
 
 // 未授权重定向的登录页路由（未配置时默认返回 401 JSON）。
-public class Controller {
+public partial class Controller {
     protected HttpContext ctx;
     // 已解析的登录主体 id（匿名时为 ""）。
     protected string uid;  // resolved principal id ("" when anonymous)

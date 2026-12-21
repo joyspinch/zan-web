@@ -115,7 +115,8 @@ public class Csrf {
 
     // 新 token：16 随机字节的 hex（128 位熵）。
     public static string NewToken() {
-        return Hex.Encode(RandomNumberGenerator.GetBytes(16), 16);
+        byte[]? rnd = RandomNumberGenerator.GetBytes(16);
+        return rnd != null ? Hex.Encode(rnd, 16) : "";
     }
 
     // 常时比较：按较长一方的长度累积异或，长度不等直接计入差异位，

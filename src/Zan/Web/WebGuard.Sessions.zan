@@ -50,7 +50,7 @@ public class Sessions : ISessionStorage, IDisposable {
 
     public string Issue(string uid, int nowSeconds, int ttlSeconds) {
         lock (this) {
-            byte[] rnd = RandomNumberGenerator.GetBytes(32);
+            byte[]? rnd = RandomNumberGenerator.GetBytes(32);
             if (rnd == null) { return ""; }
             long now64 = (nowSeconds <= 0)
                 ? (DateTime.GetCurrentUnixMilliseconds() / 1000L)

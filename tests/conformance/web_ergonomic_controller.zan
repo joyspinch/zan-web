@@ -1,0 +1,106 @@
+using System;
+using System.Collections.Generic;
+using Zan.Json;
+using Zan.Net.Http;
+using Zan.Web;
+
+class OrderCreateInput {
+    public long shopId;
+    public string title;
+    public double price;
+}
+
+class ErgoDemoController : Controller {
+    public void HandleCreate() {
+        int page = this.In("page", 1);
+        long tenant = this.In("tenant", 99L);
+        bool dryRun = this.In("dry", false);
+        string kw = this.In("kw", "default");
+
+        OrderCreateInput req = this.Body<OrderCreateInput>();
+        double discount = this.JsonIn("meta.discount", 0.5);
+
+        List<string> tags = new List<string>();
+        tags.Add("fast");
+        tags.Add(kw);
+
+        this.Ok(
+            "page", page,
+            "tenant", tenant,
+            "dryRun", dryRun,
+            "shopId", req.shopId,
+            "finalPrice", req.price - discount,
+            "tags", tags
+        );
+    }
+
+    public void HandleTypedEntity() {
+        OrderCreateInput item = new OrderCreateInput();
+        item.shopId = 1001L;
+        item.title = "机械键盘";
+        item.price = 299.0;
+        this.OkData(item);
+    }
+
+    public void HandleEmptyOk() {
+        this.Ok();
+    }
+}
+
+class Program {
+    static void Run() {
+        HttpRequest req = HttpRequest.Parse(
+            "POST /api/orders/create?page=3&dry=true&kw=promo HTTP/1.1\r\n"
+            + "Host: localhost\r\n"
+            + "Content-Type: application/json\r\n"
+            + "Content-Length: 75\r\n\r\n"
+            + "{\"shopId\":888001,\"title\":\"Pro\",\"price\":100.0,\"meta\":{\"discount\":12.5}}"
+        );
+
+        using (HttpContext ctx = new HttpContext(req, "127.0.0.1")) {
+            ErgoDemoController ctrl = new ErgoDemoController();
+            ctrl.Bind(ctx);
+            ctrl.HandleCreate();
+
+            JsonDoc resp = Json.Doc(ctx.ResponseBody());
+            if (resp.Get("code", "") != "0000") { throw new Exception("code mismatch"); }
+            if (resp.Get("data.page", 0) != 3) { throw new Exception("page mismatch"); }
+            if (resp.Get("data.tenant", 0L) != 99L) { throw new Exception("tenant default mismatch"); }
+            if (!resp.Get("data.dryRun", false)) { throw new Exception("dryRun mismatch"); }
+            if (resp.Get("data.shopId", 0L) != 888001L) { throw new Exception("shopId mismatch"); }
+            if (resp.Get("data.finalPrice", 0.0) != 87.5) { throw new Exception("finalPrice mismatch"); }
+            if (resp.Get("data.tags[1]", "") != "promo") { throw new Exception("tags mismatch"); }
+        }
+
+        HttpRequest req2 = HttpRequest.Parse("GET /api/orders/one HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        using (HttpContext ctx2 = new HttpContext(req2, "127.0.0.1")) {
+            ErgoDemoController ctrl2 = new ErgoDemoController();
+            ctrl2.Bind(ctx2);
+            ctrl2.HandleTypedEntity();
+            JsonDoc r2 = Json.Doc(ctx2.ResponseBody());
+            if (r2.Get("data.shopId", 0L) != 1001L || r2.Get("data.title", "") != "机械键盘") {
+                throw new Exception("OkData mismatch");
+            }
+        }
+
+        using (HttpContext ctx3 = new HttpContext(req2, "127.0.0.1")) {
+            ErgoDemoController ctrl3 = new ErgoDemoController();
+            ctrl3.Bind(ctx3);
+            ctrl3.HandleEmptyOk();
+            if (ctx3.ResponseBody() != "{\"code\":\"0000\",\"msg\":\"ok\",\"data\":{}}") {
+                throw new Exception("Ok() empty mismatch: " + ctx3.ResponseBody());
+            }
+        }
+
+        Console.WriteLine("web_ergonomic_controller PASS");
+    }
+
+    static void Main() {
+        try {
+            Program.Run();
+        } catch (Exception ex) {
+            Console.WriteLine("ERR: " + ex.Message);
+            Environment.Exit(1);
+        }
+    }
+}
