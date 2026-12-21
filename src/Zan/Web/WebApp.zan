@@ -44,7 +44,6 @@ public partial class WebApp : IDisposable {
     private ScopedPermissionFn scopedPermissionResolver;
     private SyncPermissionFn syncPermissionResolver;
     private ServerMetrics metrics;
-    private IWebMetricsSink metricsSink;
     private RequestProfiler requestProfiler;
     private bool profileRequestResources;
     private bool profileRequestExecution;
@@ -123,7 +122,6 @@ public partial class WebApp : IDisposable {
         this.permissionResolver = null;
         this.syncPermissionResolver = null;
         this.metrics = null;
-        this.metricsSink = null;
         this.requestProfiler = null;
         this.profileRequestResources = false;
         this.profileRequestExecution = false;
@@ -262,7 +260,6 @@ public partial class WebApp : IDisposable {
     public ServerMetrics Metrics() {
         if (this.metrics == null) {
             this.metrics = ServerMetrics.Global();
-            this.metricsSink = new ServerMetricsSink(this.metrics);
         }
         return this.metrics;
     }
@@ -312,9 +309,9 @@ public partial class WebApp : IDisposable {
         return this;
     }
 
-    private static IRequestTraceSink StartRequestTraceCore(WebApp app, string protocol, long startUs) {
+    private static RequestTrace StartRequestTraceCore(WebApp app, string protocol, long startUs) {
         RequestTrace t = app.StartRequestTrace(protocol, startUs);
-        return t != null ? new RequestTraceSink(t) : null;
+        return t;
     }
 
     private static void RecordHeadFailureCore(WebApp app, HttpFramer framer, Exception failure) {

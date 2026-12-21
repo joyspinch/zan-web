@@ -92,7 +92,7 @@ public partial class WebApp {
     }
 
     internal async HttpResponse HandleHttp2Request(HttpRequest req, string remoteIp = "127.0.0.1") {
-        IRequestTraceSink trace = null;
+        RequestTrace trace = null;
         if (req.StreamHeadersUs != 0 && this.startTraceFn != null) {
             trace = this.startTraceFn(this, "HTTP/2", req.StreamHeadersUs);
         }
@@ -110,7 +110,7 @@ public partial class WebApp {
                 ctx.SetClientIp(this.forwardedResolveFn(ctx));
             }
             if (trace != null) { trace.AttachTo(ctx); }
-            else { ctx.Trace = null; ctx.traceSink = null; }
+            else { ctx.Trace = null; ctx.Trace = null; }
             ctx.SetApp(this);
             ctx.MarkTransportSecure();
             Route route = this.MatchRequest(ctx);
@@ -196,7 +196,7 @@ public partial class WebApp {
             while (keepAlive) {
                 bool measure = this.startTraceFn != null;
                 bool stageProfile = measure && this.requestProfiler != null && this.profileRequestStages;
-                IRequestTraceSink trace = null;
+                RequestTrace trace = null;
                 bool resources = false;
                 int headStage = -1;
                 if (stageProfile) {
@@ -283,7 +283,7 @@ public partial class WebApp {
                     ctx.ResetForRequest(request, remoteIp);
                 }
                 if (trace != null) { trace.AttachTo(ctx); }
-                else { ctx.Trace = null; ctx.traceSink = null; }
+                else { ctx.Trace = null; ctx.Trace = null; }
                 if (this.forwardedEnabledFn != null && this.forwardedEnabledFn()) {
                     ctx.SetClientIp(this.forwardedResolveFn(ctx));
                 }
@@ -441,7 +441,7 @@ public partial class WebApp {
         }
     }
 
-    private void RecordHeadFailure(IRequestTraceSink trace, HttpFramer framer,
+    private void RecordHeadFailure(RequestTrace trace, HttpFramer framer,
                                    int headStage, bool resources, Exception failure) {
         if (trace != null) {
             trace.End(headStage);
@@ -455,7 +455,7 @@ public partial class WebApp {
         }
     }
 
-    private IRequestTraceSink FinalizeHeadTrace(IRequestTraceSink trace, bool measure, int headStage,
+    private RequestTrace FinalizeHeadTrace(RequestTrace trace, bool measure, int headStage,
                                                 int headerEnd, HttpFramer framer) {
         if (trace != null) {
             trace.End(headStage);
@@ -465,7 +465,7 @@ public partial class WebApp {
         if (!measure || this.startTraceFn == null) { return null; }
         long headersUs = Stopwatch.GetMicroseconds();
         long startUs = framer.HeadStartUs != 0 ? framer.HeadStartUs : headersUs;
-        IRequestTraceSink t = this.startTraceFn(this, "HTTP/1", startUs);
+        RequestTrace t = this.startTraceFn(this, "HTTP/1", startUs);
         if (t != null) {
             int stage = t.BeginAt("receive_head", startUs, false);
             t.EndAt(stage, headersUs);
@@ -474,7 +474,7 @@ public partial class WebApp {
         return t;
     }
 
-    private void FinishAbortedHead(IRequestTraceSink trace, bool resources, int status, string outcome) {
+    private void FinishAbortedHead(RequestTrace trace, bool resources, int status, string outcome) {
         if (trace != null) {
             if (resources) { trace.EndResources(); }
             trace.Finish(status, outcome);
@@ -482,7 +482,7 @@ public partial class WebApp {
     }
 
     private async bool ServeHttp1Request(HttpFramer framer, Http1Writer writer, HttpRequest request,
-                                         HttpContext ctx, IRequestTraceSink trace, HttpDeadlineToken watch) {
+                                         HttpContext ctx, RequestTrace trace, HttpDeadlineToken watch) {
         bool keepAlive = request.keepAlive;
         string outcome = "aborted";
         try {
@@ -594,13 +594,13 @@ public partial class WebApp {
     }
 
     internal static async bool ReceiveStreamUploadStatic(WebApp app, HttpFramer framer, Http1Writer writer,
-                                                         HttpRequest request, HttpContext ctx, IRequestTraceSink trace,
+                                                         HttpRequest request, HttpContext ctx, RequestTrace trace,
                                                          HttpDeadlineToken watch) {
         return await app.ReceiveStreamUpload(framer, writer, request, ctx, trace, watch);
     }
 
     private async bool ReceiveStreamUpload(HttpFramer framer, Http1Writer writer,
-                                           HttpRequest request, HttpContext ctx, IRequestTraceSink trace,
+                                           HttpRequest request, HttpContext ctx, RequestTrace trace,
                                            HttpDeadlineToken watch) {
         if (request.contentLength > this.maxUploadBytes) {
             ctx.Status(413, "Payload Too Large");
@@ -624,7 +624,7 @@ public partial class WebApp {
     }
 
     private async bool ReceiveBufferedBody(HttpFramer framer, Http1Writer writer, HttpRequest request,
-                                           HttpContext ctx, IRequestTraceSink trace, out int errStatus) {
+                                           HttpContext ctx, RequestTrace trace, out int errStatus) {
         errStatus = 0;
         int bodyStage = trace != null ? trace.Begin("receive_body") : -1;
         int bodyStatus = 0;
@@ -657,7 +657,7 @@ public partial class WebApp {
         return true;
     }
 
-    private async string SendSimpleProfiled(Http1Writer writer, IRequestTraceSink trace, int status, string reason, string message) {
+    private async string SendSimpleProfiled(Http1Writer writer, RequestTrace trace, int status, string reason, string message) {
         string response = WebApp.SimpleResponse(status, reason, message);
         int stage = trace != null ? trace.Begin("send") : -1;
         try {
@@ -677,7 +677,7 @@ public partial class WebApp {
 
     private async int SendWireProfiled(Http1Writer writer, HttpContext ctx,
                                        StringView wire, int alreadySent, int stage) {
-        IRequestTraceSink trace = ctx.traceSink;
+        RequestTrace trace = ctx.Trace;
         if (stage < 0 && trace != null) { stage = trace.Begin("send"); }
         try {
             int rem = await writer.SendViewAsync(

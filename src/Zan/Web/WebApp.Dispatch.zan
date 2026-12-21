@@ -53,7 +53,7 @@ public partial class WebApp {
     }
 
     private Route MatchRequest(HttpContext ctx) {
-        IRequestTraceSink trace = ctx.traceSink;
+        RequestTrace trace = ctx.Trace;
         int stage = trace != null ? trace.Begin("match_route") : -1;
         Route route = this.router.Match(ctx);
         if (trace != null) {
@@ -98,7 +98,7 @@ public partial class WebApp {
 
     private long FinalizeDispatchedRoute(HttpContext ctx, int rIdx, long startUs,
                                          bool keepAlive, int handlerStage, bool errLogged) {
-        IRequestTraceSink trace = ctx.traceSink;
+        RequestTrace trace = ctx.Trace;
         if (!ctx.Ended()) {
             if (trace != null) { trace.Fail(handlerStage, "no_response"); }
             try { Console.WriteLine("[WebApp ERROR] handler produced no response"); } catch { /* best-effort: ignore non-fatal log/telemetry write failure */ }
@@ -120,22 +120,22 @@ public partial class WebApp {
         return endUs;
     }
 
-    private void CompleteDispatchMetrics(HttpContext ctx, IRequestTraceSink trace,
+    private void CompleteDispatchMetrics(HttpContext ctx, RequestTrace trace,
                                          long startUs, int dispatchStage, long endUs) {
         long tid = Thread.CurrentId();
         long _n = this.totalRequestsShards[(int)(((tid ^ (tid >> 4) ^ (tid >> 8)) * 2654435761L) & 15)].Increment();
         long dispatchEndUs = endUs > 0 ? endUs : Stopwatch.GetMicroseconds();
         long elapsedUs = dispatchEndUs - startUs;
         if (trace != null) { trace.EndAt(dispatchStage, dispatchEndUs); }
-        if (this.metricsSink != null) {
+        if (this.metrics != null) {
             if (ctx.MetricsExcluded()) {
-                this.metricsSink.StreamClosed(ctx.Frames(), ctx.FrameBytes());
+                this.metrics.StreamClosed(ctx.Frames(), ctx.FrameBytes());
             } else {
                 long sec = dispatchEndUs / 1000000;
                 if (ctx.RoutePattern().Length == 0) {
-                    this.metricsSink.RecordUnmatchedAt(ctx.GetStatus(), elapsedUs, sec);
+                    this.metrics.RecordUnmatchedAt(ctx.GetStatus(), elapsedUs, sec);
                 } else {
-                    this.metricsSink.RecordRouteAt(ctx.RouteSlot(), ctx.Method(),
+                    this.metrics.RecordRouteAt(ctx.RouteSlot(), ctx.Method(),
                         ctx.RoutePattern(), ctx.GetStatus(), elapsedUs, sec);
                 }
             }
@@ -145,7 +145,7 @@ public partial class WebApp {
         if (trace != null) { trace.End(afterStage); }
     }
 
-    private LockLease AcquireRouteLock(HttpContext ctx, Route route, IRequestTraceSink trace,
+    private LockLease AcquireRouteLock(HttpContext ctx, Route route, RequestTrace trace,
                                        bool keepAlive, out bool blocked) {
         blocked = false;
         if (route == null || route.LockScope().Length == 0 || Route.defaultLockAcquire == null) {
@@ -157,7 +157,7 @@ public partial class WebApp {
     }
 
     internal static LockLease TryAcquireRouteLock(WebApp app, HttpContext ctx, Route route,
-                                                  IRequestTraceSink trace, bool keepAlive) {
+                                                  RequestTrace trace, bool keepAlive) {
         string principal = ctx.Uid();
         if (principal.Length == 0) { principal = ctx.ClientIp(); }
         if (principal.Length == 0) { principal = "_unknown_"; }
@@ -198,9 +198,9 @@ public partial class WebApp {
         }
 
         long startUs = Stopwatch.GetMicroseconds();
-        IRequestTraceSink trace = ctx.traceSink;
+        RequestTrace trace = ctx.Trace;
         int dispatchStage = trace != null ? trace.BeginAt("dispatch", startUs, true) : -1;
-        int concShard = this.metricsSink != null ? this.metricsSink.EnterShard() : -1;
+        int concShard = this.metrics != null ? this.metrics.EnterShard() : -1;
         long endUs = 0;
         bool needAsyncFallback = false;
         try {
@@ -245,7 +245,7 @@ public partial class WebApp {
                 }
             }
         } finally {
-            if (this.metricsSink != null) { this.metricsSink.LeaveShard(concShard); }
+            if (this.metrics != null) { this.metrics.LeaveShard(concShard); }
         }
         if (needAsyncFallback) {
             return false;
@@ -258,9 +258,9 @@ public partial class WebApp {
                                 bool gatePassed = false, bool gateRejected = false,
                                 bool skipSync = false) {
         long startUs = Stopwatch.GetMicroseconds();
-        IRequestTraceSink trace = ctx.traceSink;
+        RequestTrace trace = ctx.Trace;
         int dispatchStage = trace != null ? trace.BeginAt("dispatch", startUs, true) : -1;
-        int concShard = this.metricsSink != null ? this.metricsSink.EnterShard() : -1;
+        int concShard = this.metrics != null ? this.metrics.EnterShard() : -1;
         long endUs = 0;
         try {
             if (!gateRejected) {
@@ -301,13 +301,13 @@ public partial class WebApp {
                 }
             }
         } finally {
-            if (this.metricsSink != null) { this.metricsSink.LeaveShard(concShard); }
+            if (this.metrics != null) { this.metrics.LeaveShard(concShard); }
         }
         this.CompleteDispatchMetrics(ctx, trace, startUs, dispatchStage, endUs);
     }
 
     private bool FinishPrepareRequest(HttpContext ctx, Route route, string uid,
-                                      IRequestTraceSink trace, int stage) {
+                                      RequestTrace trace, int stage) {
         ctx.SetUid(uid);
         if (trace != null) {
             trace.End(stage);
@@ -324,7 +324,7 @@ public partial class WebApp {
     }
 
     private bool TryPrepareRequestSync(HttpContext ctx, Route route, out bool admitted) {
-        IRequestTraceSink trace = ctx.traceSink;
+        RequestTrace trace = ctx.Trace;
         int stage = trace != null ? trace.Begin("authenticate") : -1;
         try {
             string uid = "";
@@ -349,7 +349,7 @@ public partial class WebApp {
     }
 
     private async bool PrepareRequest(HttpContext ctx, Route route) {
-        IRequestTraceSink trace = ctx.traceSink;
+        RequestTrace trace = ctx.Trace;
         int stage = trace != null ? trace.Begin("authenticate") : -1;
         try {
             string uid = "";
@@ -434,7 +434,7 @@ public partial class WebApp {
     }
 
     private bool DispatchGateSync(HttpContext ctx, Route route, bool keepAlive) {
-        IRequestTraceSink trace = ctx.traceSink;
+        RequestTrace trace = ctx.Trace;
         int stage = trace != null ? trace.Begin("dispatch_gate") : -1;
         try {
             if (!this.GateCheckPrefix(ctx, route, keepAlive)) { return false; }
@@ -459,7 +459,7 @@ public partial class WebApp {
     }
 
     private async bool DispatchGate(HttpContext ctx, Route route, bool keepAlive) {
-        IRequestTraceSink trace = ctx.traceSink;
+        RequestTrace trace = ctx.Trace;
         int stage = trace != null ? trace.Begin("dispatch_gate") : -1;
         try {
             if (!this.GateCheckPrefix(ctx, route, keepAlive)) { return false; }
@@ -484,9 +484,9 @@ public partial class WebApp {
     // Diagnostics run on the exception path too. A failing sink must not
     // replace the original exception or skip construction of the response.
     private void RecordRequestError(HttpContext ctx, string detail) {
-        if (this.metricsSink == null) { return; }
+        if (this.metrics == null) { return; }
         try {
-            this.metricsSink.RecordError((long)WebApp.NowSeconds(),
+            this.metrics.RecordError((long)WebApp.NowSeconds(),
                 ctx.Method() + " " + ctx.RoutePattern(), detail);
         } catch {
             try { Console.ErrorWriteLine("[WebApp] failed to record request error"); } catch { /* best-effort: ignore non-fatal transport send/flush failure */ }
@@ -494,7 +494,7 @@ public partial class WebApp {
     }
 
     // Only fixed classifications and a numeric trace id may leave the request boundary.
-    internal static void ReportFailure(IRequestTraceSink trace, string source, string code) {
+    internal static void ReportFailure(RequestTrace trace, string source, string code) {
         long id = 0L;
         if (trace != null) { try { id = trace.Id(); } catch { /* best-effort: isolate optional callback/listener failure */ } }
         if (!ExceptionManager.Report(source, new Exception(code), id)) {
@@ -502,7 +502,7 @@ public partial class WebApp {
         }
     }
 
-    private bool ApplyRequestFailure(HttpContext ctx, IRequestTraceSink trace, int stage,
+    private bool ApplyRequestFailure(HttpContext ctx, RequestTrace trace, int stage,
                                      Exception failure = null, bool endStage = false) {
         string code = failure == null ? "NonException" : WebApp.RequestFailureCode(failure);
         if (trace != null) {

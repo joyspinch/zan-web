@@ -1,3 +1,4 @@
+using Zan.Net.Http;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -440,5 +441,13 @@ public class RequestTrace {
             writer.WriteEndObject();
         }
         writer.WriteEndArray().WriteEndObject();
+    }
+
+    internal void BindStreamCompletion(HttpRequest req) {
+        req.StreamCompletion = this.FinishStream;
+    }
+
+    internal void AttachTo(HttpContext ctx) {
+        ctx.Trace = this;
     }
 }

@@ -47,7 +47,7 @@ public class Hooks {
     }
 
     private static void ReportAfterFailure(HttpContext ctx, int stage, Exception failure) {
-        IRequestTraceSink trace = ctx.traceSink;
+        RequestTrace trace = ctx.Trace;
         string code = failure == null ? "NonException" : WebApp.RequestFailureCode(failure);
         if (stage >= 0 && trace != null) {
             try { trace.Fail(stage, code); } catch { /* best-effort: isolate optional callback/listener failure */ }
