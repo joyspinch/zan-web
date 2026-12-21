@@ -5,7 +5,7 @@ using Zan.Web;
 
 class LockDemoController : Controller {
     public void RunCheckAndLock(string name, bool holdDelay) {
-        this.CheckEmpty(name, "名称必填");
+        if (name == null || name.Trim().Length == 0) { this.Fail(400, ApiError.CodeBadInput, "名称必填"); }
         this.LockKey("order:42", 2000, "请 {#s} 秒后再试");
         this.Ok("{\"saved\":true}");
         if (holdDelay) {
@@ -15,7 +15,7 @@ class LockDemoController : Controller {
 
     public void RunBoomAfterLock() {
         this.LockGlobalKey("pay:99", 5000, "支付锁占用 {#s} 秒");
-        this.CheckEmpty(true, "前置校验拦截");
+        this.Fail(400, ApiError.CodeBadInput, "前置校验拦截");
     }
 }
 

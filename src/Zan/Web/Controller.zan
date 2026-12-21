@@ -107,6 +107,23 @@ public partial class Controller {
     public string JsonStr(string path, string dflt) { return this.ctx.JsonStr(path, dflt); }
     // 通过点分隔路径从 JSON 请求体中零分配取布尔值
     public bool JsonBool(string path, bool dflt) { return this.ctx.JsonBool(path, dflt); }
+    public double JsonDouble(string path, double dflt) { return this.ctx.JsonDouble(path, dflt); }
+
+    public string In(string name, string def) { return this.ctx.In(name, def); }
+    public int In(string name, int def) { return this.ctx.InInt(name, def); }
+    public long In(string name, long def) { return this.ctx.InLong(name, def); }
+    public double In(string name, double def) { return this.ctx.InDouble(name, def); }
+    public bool In(string name, bool def) { return this.ctx.InBool(name, def); }
+
+    public bool TryBody<T>(out T model) { return this.ctx.TryBody<T>(out model); }
+
+    public T Body<T>() {
+        T model = default(T);
+        if (!this.ctx.TryBody<T>(out model) || (object)model == null) {
+            throw new ApiError(400, ApiError.CodeBadInput, "请求体 JSON 格式不正确");
+        }
+        return model;
+    }
 
     // 必要参数校验与提取。
 
@@ -172,19 +189,40 @@ public partial class Controller {
         return ListQuery.From(this.ctx, defOrder, defLimit, maxLimit);
     }
 
-    public void Ok(string data) { this.ctx.Api("0000", "ok", data); }
-
-    // ZxPHP 风格前置断言短路：条件为空或违规时立即抛受控 ApiError(400) 由顶层统一异常出口接管，消灭业务层深层 if/else 嵌套。
-    public void CheckEmpty(string val, string msg) {
-        if (val == null || val.Trim().Length == 0) {
-            throw new ApiError(400, ApiError.CodeBadInput, msg != null && msg.Length > 0 ? msg : "参数不能为空");
-        }
+    public void Ok() {
+        this.ctx.ApiEntity<JsonRaw>("0000", "ok", Zan.Json.Json.Raw("{}"));
     }
 
-    public void CheckEmpty(bool invalidCondition, string msg) {
-        if (invalidCondition) {
-            throw new ApiError(400, ApiError.CodeBadInput, msg != null && msg.Length > 0 ? msg : "参数校验不通过");
-        }
+    public void Ok(string data) { this.ctx.Api("0000", "ok", data); }
+
+    public void OkData<T>(T data) {
+        this.ctx.ApiEntity<T>("0000", "ok", data);
+    }
+
+    public void Ok<T1>(string k1, T1 v1) {
+        this.ctx.ApiEntity<JsonRaw>("0000", "ok", Zan.Json.Json.Raw(Zan.Json.Json.Obj<T1>(k1, v1)));
+    }
+
+    public void Ok<T1, T2>(string k1, T1 v1, string k2, T2 v2) {
+        this.ctx.ApiEntity<JsonRaw>("0000", "ok", Zan.Json.Json.Raw(Zan.Json.Json.Obj<T1, T2>(k1, v1, k2, v2)));
+    }
+
+    public void Ok<T1, T2, T3>(string k1, T1 v1, string k2, T2 v2, string k3, T3 v3) {
+        this.ctx.ApiEntity<JsonRaw>("0000", "ok", Zan.Json.Json.Raw(Zan.Json.Json.Obj<T1, T2, T3>(k1, v1, k2, v2, k3, v3)));
+    }
+
+    public void Ok<T1, T2, T3, T4>(string k1, T1 v1, string k2, T2 v2, string k3, T3 v3, string k4, T4 v4) {
+        this.ctx.ApiEntity<JsonRaw>("0000", "ok", Zan.Json.Json.Raw(Zan.Json.Json.Obj<T1, T2, T3, T4>(k1, v1, k2, v2, k3, v3, k4, v4)));
+    }
+
+    public void Ok<T1, T2, T3, T4, T5>(
+        string k1, T1 v1, string k2, T2 v2, string k3, T3 v3, string k4, T4 v4, string k5, T5 v5) {
+        this.ctx.ApiEntity<JsonRaw>("0000", "ok", Zan.Json.Json.Raw(Zan.Json.Json.Obj<T1, T2, T3, T4, T5>(k1, v1, k2, v2, k3, v3, k4, v4, k5, v5)));
+    }
+
+    public void Ok<T1, T2, T3, T4, T5, T6>(
+        string k1, T1 v1, string k2, T2 v2, string k3, T3 v3, string k4, T4 v4, string k5, T5 v5, string k6, T6 v6) {
+        this.ctx.ApiEntity<JsonRaw>("0000", "ok", Zan.Json.Json.Raw(Zan.Json.Json.Obj<T1, T2, T3, T4, T5, T6>(k1, v1, k2, v2, k3, v3, k4, v4, k5, v5, k6, v6)));
     }
 
     private LockManager ResolveLockManager() {
@@ -262,28 +300,6 @@ public partial class Controller {
         this.UnlockKey(0);
     }
 
-    public void OkEntity<T>(T item) {
-        if (item == null) {
-            this.Ok("null");
-            return;
-        }
-        JsonWriter w = new JsonWriter();
-        w.WriteEntity<T>(item);
-        this.Ok(w.ToJson());
-    }
-
-    public void OkList<T>(List<T> items) {
-        JsonWriter w = new JsonWriter();
-        w.WriteStartArray();
-        if (items != null) {
-            for (int i = 0; i < items.Count; i = i + 1) {
-                if (items[i] == null) { w.WriteNull(); }
-                else { w.WriteEntity<T>(items[i]); }
-            }
-        }
-        w.WriteEndArray();
-        this.Ok(w.ToJson());
-    }
 
 
     public void Fail(int status, string code, string msg) {

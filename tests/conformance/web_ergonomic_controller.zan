@@ -18,7 +18,8 @@ class ErgoDemoController : Controller {
         string kw = this.In("kw", "default");
 
         OrderCreateInput req = this.Body<OrderCreateInput>();
-        double discount = this.JsonIn("meta.discount", 0.5);
+        double discount = this.JsonDouble("meta.discount", 0.5);
+        if (this.In("shopId", 0L) != 888001L) { throw new Exception("Unified In() JSON fallback failed"); }
 
         List<string> tags = new List<string>();
         tags.Add("fast");
@@ -62,7 +63,7 @@ class Program {
             ctrl.Bind(ctx);
             ctrl.HandleCreate();
 
-            JsonDoc resp = Json.Doc(ctx.ResponseBody());
+            JsonDoc resp = JsonDoc.Parse(ctx.ResponseBody());
             if (resp.Get("code", "") != "0000") { throw new Exception("code mismatch"); }
             if (resp.Get("data.page", 0) != 3) { throw new Exception("page mismatch"); }
             if (resp.Get("data.tenant", 0L) != 99L) { throw new Exception("tenant default mismatch"); }
@@ -77,7 +78,7 @@ class Program {
             ErgoDemoController ctrl2 = new ErgoDemoController();
             ctrl2.Bind(ctx2);
             ctrl2.HandleTypedEntity();
-            JsonDoc r2 = Json.Doc(ctx2.ResponseBody());
+            JsonDoc r2 = JsonDoc.Parse(ctx2.ResponseBody());
             if (r2.Get("data.shopId", 0L) != 1001L || r2.Get("data.title", "") != "机械键盘") {
                 throw new Exception("OkData mismatch");
             }

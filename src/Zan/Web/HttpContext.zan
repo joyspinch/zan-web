@@ -353,11 +353,6 @@ public partial class HttpContext : IDisposable {
         return doc != null ? doc.PathBool(path, dflt) : dflt;
     }
 
-    public string JsonIn(string path, string dflt) { return this.JsonStr(path, dflt); }
-    public int JsonIn(string path, int dflt) { return this.JsonInt(path, dflt); }
-    public long JsonIn(string path, long dflt) { return this.JsonLong(path, dflt); }
-    public double JsonIn(string path, double dflt) { return this.JsonDouble(path, dflt); }
-    public bool JsonIn(string path, bool dflt) { return this.JsonBool(path, dflt); }
 
     public bool TryBody<T>(out T result) {
         return Zan.Json.Json.TryDeserialize<T>(this.request != null ? this.request.body : "", out result);
@@ -460,6 +455,38 @@ public partial class HttpContext : IDisposable {
         return x == "XMLHttpRequest" || x == "xmlhttprequest";
     }
 
+    private string JsonTopRaw(string name) {
+        if (this.form != null || this.request == null || this.request.body == null || this.request.body.Length == 0) {
+            return "";
+        }
+        JsonDoc doc = this.JsonDoc();
+        if (doc == null || doc.root < 0 || doc.KindAt(doc.root) != 5) { return ""; }
+        int slot = doc.Get(doc.root, name);
+        if (slot < 0) { return ""; }
+        int k = doc.KindAt(slot);
+        if (k == 0) { return ""; }
+        if (k == 1) { return "true"; }
+        if (k == 6) { return "false"; }
+        if (k == 2) { return Convert.ToString(doc.LongAt(slot, 0L)); }
+        if (k == 4) {
+            StringBuilder sb = new StringBuilder();
+            int c = doc.FirstChild(slot);
+            int count = doc.Count(slot);
+            for (int i = 0; i < count && c >= 0; i = i + 1) {
+                int ck = doc.KindAt(c);
+                string item = ck == 2 ? Convert.ToString(doc.LongAt(c, 0L))
+                    : (ck == 1 ? "true" : (ck == 6 ? "false" : doc.StrAt(c, "").Trim()));
+                if (item.Length > 0) {
+                    if (sb.Length > 0) { sb.Append(","); }
+                    sb.Append(item);
+                }
+                c = doc.NextSibling(c);
+            }
+            return sb.ToString();
+        }
+        return doc.StrAt(slot, "");
+    }
+
     public string InRaw(string name) {
         if (this.routeParams != null) {
             string v = this.routeParams.Get(name);
@@ -470,9 +497,10 @@ public partial class HttpContext : IDisposable {
             if (v.Length > 0) { return v; }
         }
         if (this.form != null) {
-            return this.form.Get(name);
+            string fv = this.form.Get(name);
+            if (fv.Length > 0) { return fv; }
         }
-        return "";
+        return this.JsonTopRaw(name);
     }
 
     public string In(string name) { return Filter.Clean(this.InRaw(name)); }
@@ -501,6 +529,12 @@ public partial class HttpContext : IDisposable {
         if (this.form != null && this.form.Has(name)) { return true; }
         if (this.query != null && this.query.Has(name)) { return true; }
         if (this.routeParams != null && this.routeParams.Has(name)) { return true; }
+        if (this.form == null && this.request != null && this.request.body != null && this.request.body.Length > 0) {
+            JsonDoc doc = this.JsonDoc();
+            if (doc != null && doc.root >= 0 && doc.KindAt(doc.root) == 5) {
+                return doc.Get(doc.root, name) >= 0;
+            }
+        }
         return false;
     }
 
