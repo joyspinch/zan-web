@@ -1,12 +1,12 @@
 using System.Diagnostics;
 using System.IO;
-using Zan.Net.Http;
+using System.Text;
+using System;
 using Zan.Net.Http.Http2;
+using Zan.Net.Http;
 using Zan.Net.Sockets;
 using Zan.Net.Tls;
 using Zan.Net;
-using System.Text;
-using System;
 
 namespace Zan.Web;
 
@@ -732,5 +732,43 @@ public partial class WebApp {
             }
         }
         return -1;
+    }
+}
+
+// 每条 TLS 连接一个：把连接级的对端 IP 带进 HTTP/2 的逐流处理器
+// （HttpRequestHandler 只收 HttpRequest，拿不到连接上下文）。
+internal class Http2RequestBridge {
+    private WebApp app;
+    private string remoteIp;
+
+    public Http2RequestBridge(WebApp app, string remoteIp) {
+        this.app = app;
+        this.remoteIp = remoteIp;
+    }
+
+    public async HttpResponse Handle(HttpRequest req) {
+        return await this.app.HandleHttp2Request(req, this.remoteIp);
+    }
+}
+
+internal class TlsHttpTransport {
+    private WebApp app;
+    private TlsStream stream;
+    private string remoteIp;
+
+    internal TlsHttpTransport(WebApp app, TlsStream stream, string remoteIp) {
+        this.app = app;
+        this.stream = stream;
+        this.remoteIp = remoteIp;
+    }
+
+    internal void Attach(HttpContext ctx) {
+        ctx.AttachTls(this.stream);
+    }
+
+    internal async void UpgradeH2(HttpFramer framer, int maxBodyBytes, int timeoutMs, bool measure) {
+        Http2RequestBridge bridge = new Http2RequestBridge(this.app, this.remoteIp);
+        await Http2ServerConnection.ServeTlsAsync(this.stream.SendBytesAsync, bridge.Handle,
+            framer, 65000, maxBodyBytes, timeoutMs, measure, this.stream.TrySendViewSyncRaw);
     }
 }

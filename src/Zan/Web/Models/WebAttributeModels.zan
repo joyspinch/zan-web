@@ -1,0 +1,152 @@
+using System.Collections.Generic;
+using System;
+
+namespace Zan.Web;
+
+public class Attribute { }
+
+public class HttpGetAttribute : Attribute { }
+
+public class HttpPostAttribute : Attribute { }
+
+public class HttpPutAttribute : Attribute { }
+
+public class HttpDeleteAttribute : Attribute { }
+
+public class HttpPatchAttribute : Attribute { }
+
+public class RouteAttribute : Attribute {
+    public string template;
+    public RouteAttribute(string t) { this.template = t; }
+    public string Template() { return this.template; }
+}
+
+// 正则路由特性：声明该端点使用正则表达式进行 URL 匹配。
+// 支持命名捕获组（如 (?<id>\d+)）自动注入 ctx.routeParams。
+public class RouteRAttribute : Attribute {
+    public string pattern;
+    public RouteRAttribute(string p) { this.pattern = p; }
+    public string Pattern() { return this.pattern; }
+}
+
+public class NonActionAttribute : Attribute { }
+
+public class NonControllerAttribute : Attribute { }
+
+public class ReadOnlyAttribute : Attribute { }
+
+public class CustomAttribute : Attribute {
+    public string name;
+    public string value;
+    public CustomAttribute(string n, string v) { this.name = n; this.value = v; }
+    public string Name() { return this.name; }
+    public string Value() { return this.value; }
+}
+
+public class DescriptionAttribute : Attribute {
+    public string text;
+    public DescriptionAttribute(string t) { this.text = t; }
+    public string Text() { return this.text; }
+}
+
+// 极简统一端点声明特性（吸收 ZxPHP 单注释收口设计）：
+// 一处完成路由路径、HTTP 动词、标题、菜单挂载、图标分组、RBAC 权限位、鉴权策略、并发互斥锁与毫秒超时的全量声明，
+// 消除传统 [HttpPost] + [Route] + [Custom] + [Description] 四层堆叠样板。
+public class ApiAttribute : Attribute {
+    public string Title = "";
+    public string Method = "";
+    public string Path = "";
+    public bool Menu = false;
+    public bool IsMenu = false;
+    public string Group = "";
+    public string Icon = "";
+    public int Rank = 0;
+    public PermBit Perm = (PermBit)0;
+    public CustomAuthorization Auth = CustomAuthorization.Login;
+    public CustomAuthorization Authorization = CustomAuthorization.Login;
+    public string Lock = "";
+    public int LockMs = 0;
+    public int ApiMax = 0;
+    public bool Upload = false;
+    public bool ReadOnly = false;
+    public bool Tx = false;
+
+    public ApiAttribute() { }
+
+    public ApiAttribute(string title) {
+        this.Title = title != null ? title : "";
+    }
+
+    public ApiAttribute(string method, string title) {
+        this.Method = method != null ? method : "";
+        this.Title = title != null ? title : "";
+    }
+
+    public ApiAttribute(string method, string path, string title) {
+        this.Method = method != null ? method : "";
+        this.Path = path != null ? path : "";
+        this.Title = title != null ? title : "";
+    }
+}
+
+public class ApiParam {
+    private string name;
+    private string type;  // "string" | "int" | "long" | "number" | "bool"
+    private bool required;
+    // 源码中书写的字面默认值（无默认值时为 ""）。
+    private string def;
+    // Need(label, ...) 传入的标签；In() 时为 ""。
+    private string desc;  // label passed to Need(), or "" for In()
+    private string source;
+
+    public ApiParam(string name, string type, bool required, string def, string desc,
+                    string source) {
+        this.name = name;
+        this.type = type;
+        this.required = required;
+        this.def = def;
+        this.desc = desc;
+        this.source = source;
+    }
+
+    // 参数名。
+    public string Name() { return this.name; }
+    // 参数类型（"string" | "int" | "long" | "number" | "bool"）。
+    public string Type() { return this.type; }
+    // 是否必填。
+    public bool Required() { return this.required; }
+    // 默认值（无则 ""）。
+    public string Default() { return this.def; }
+    // 参数说明（Need 的标签）。
+    public string Desc() { return this.desc; }
+    // 参数来源（"path" | "query"，query 覆盖 form/query/body 字段）。
+    public string Source() { return this.source; }
+
+    public string JsonType() {
+        if (this.type == "int" || this.type == "long") { return "integer"; }
+        if (this.type == "number") { return "number"; }
+        if (this.type == "bool") { return "boolean"; }
+        return "string";
+    }
+}
+
+public enum CustomAuthorization {
+    Unknown,   // 未声明：默认按 Login 强制登录处理（安全基线，fail-closed）
+    None,      // 不检测登录：完全公开（如登录页、公开静态/落地页、健康检查）
+    Auth,      // 只检测登录：不强制，登录了就能拿到当前用户（如博客前台）
+    Login,     // 强制登录：未登录跳登录页 / 401，但不查权限
+    Grant,     // 强制登录 + 该路由 action 的授权（后台页面/接口）
+    ApiAuth    // 同 Grant，用于以 token 调用的接口
+}
+
+public enum PermBit {
+    Unknown = 0,
+    View    = 1,
+    Create  = 2,
+    Update  = 4,
+    Delete  = 8,
+    Export  = 16,
+    Import  = 32,
+    Audit   = 64,
+    Publish = 128
+}

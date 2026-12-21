@@ -1,0 +1,363 @@
+using System.Collections.Generic;
+using System;
+using Zan.Json;
+
+namespace Zan.Web;
+
+public class ApiEnvelope {
+    public string code;
+    public string msg;
+    public JsonValue data;
+
+    public ApiEnvelope() {
+        this.code = "";
+        this.msg = "";
+        this.data = null;
+    }
+
+    public ApiEnvelope(string code, string msg, JsonValue data) {
+        this.code = code;
+        this.msg = msg;
+        this.data = data;
+    }
+
+    public string Code() { return this.code; }
+    public string Msg() { return this.msg; }
+    public JsonValue Data() { return this.data; }
+
+    public ApiEnvelope SetCode(string v) { this.code = v; return this; }
+    public ApiEnvelope SetMsg(string v) { this.msg = v; return this; }
+    public ApiEnvelope SetData(JsonValue v) { this.data = v; return this; }
+}
+
+public class ApiError : Exception {
+    public static const string CodeBadInput = "0003";
+    private int status;  // HTTP status to answer with
+    // 业务错误码（"0003" = 缺失或非法参数）。
+    private string code;  // business code ("0003" = missing/invalid parameter)
+
+    // 构造受控中止：status 为应答状态码，code 为业务错误码。
+    public ApiError(int status, string code, string message) {
+        Message = message;
+        this.status = status;
+        this.code = code;
+    }
+
+    // 应答用的 HTTP 状态码。
+    public int Status() { return this.status; }
+    // 业务错误码。
+    public string Code() { return this.code; }
+
+    // HTTP 状态码标准原因短语（对齐 RFC 协议）。
+    public static string Reason(int status) {
+        if (status == 400) { return "Bad Request"; }
+        if (status == 401) { return "Unauthorized"; }
+        if (status == 403) { return "Forbidden"; }
+        if (status == 404) { return "Not Found"; }
+        if (status == 405) { return "Method Not Allowed"; }
+        if (status == 409) { return "Conflict"; }
+        if (status == 413) { return "Payload Too Large"; }
+        if (status == 422) { return "Unprocessable Entity"; }
+        if (status == 429) { return "Too Many Requests"; }
+        if (status == 500) { return "Internal Server Error"; }
+        if (status == 503) { return "Service Unavailable"; }
+        if (status < 400) { return "OK"; }
+        return "Error";
+    }
+}
+
+public class ApiErrorBody {
+    public string code;
+    public string msg;
+}
+
+public enum ContentTypes {
+    TextPlain,
+    TextHtml,
+    TextXml,
+    ApplicationJson,
+    ApplicationXml,
+    ApplicationPdf,
+    ApplicationZip,
+    ApplicationGzip,
+    ApplicationOctetStream
+}
+
+// HTTP 运行边界与默认配置常量：
+// 集中管理请求正文大小、超时窗口、TTL 周期、连接与表容量等物理硬约束，消除散落魔法数字与硬编码。
+public class HttpLimits {
+    // 默认请求到达与响应处理超时窗口（毫秒，默认 30s）
+    public static const int DefaultTimeoutMs = 30000;
+
+    // 默认资源缓存与长会话 TTL 生命周期（秒，默认 86400s / 24小时）
+    public static const int DefaultTtlSeconds = 86400;
+
+    // 默认 CSRF 校验令牌有效期（秒，默认 43200s / 12小时）
+    public static const int DefaultCsrfTokenTtlSeconds = 43200;
+
+    // 默认跨进程共享哈希表槽位数（限流、锁、会话等表空间基线，默认 65536）
+    public static const int DefaultSharedTableSlots = 65536;
+
+    // 默认跨进程共享哈希表键名最大字节宽度（默认 192 字节）
+    public static const int DefaultSharedTableKeyBytes = 192;
+
+    // 默认内存请求体上限（字节，超限回答 413，默认 2MB）
+    public static const int DefaultMaxBodyBytes = 2097152;
+
+    // 默认大文件流式直传落盘上限（字节，作用于 [Upload] 路由，默认 512MB）
+    public static const int DefaultMaxUploadBytes = 536870912;
+
+    // 默认单进程并发连接数硬上限（0 = 不设上限，默认 10000）
+    public static const int DefaultMaxConnections = 10000;
+
+    // WebSocket 单帧安全阈值（字节，防畸形大帧 OOM，默认 16MB）
+    public static const int MaxWsFrameBytes = 16777216;
+
+    // 静态文件流式分发单文件尺寸上限（默认 4MB）
+    public static const int MaxStaticFileBytes = 4194304;
+
+    // 分页列表查询默认每页条数（默认 20）
+    public static const int DefaultPageLimit = 20;
+
+    // 分页列表查询单页条数硬上限（默认 100）
+    public static const int MaxPageLimit = 100;
+
+    // 控制器 Paged() 快捷入口单页条数默认上限（默认 200）
+    public static const int DefaultMaxPageLimit = 200;
+
+    // 底层流式网络与磁盘 IO 缓冲区默认分块大小（默认 64KB）
+    public static const int IoChunkBytes = 65536;
+
+    // 默认流式上传文件暂存目录
+    public static const string DefaultUploadDir = "uploads";
+
+    // 默认 OpenAPI 交互文档入口路由
+    public static const string DefaultApiDocsPath = "/api/docs";
+
+    // 默认身份凭证与 API 路径前缀配置
+    public static const string DefaultSessionCookie = "zsession";
+    public static const string DefaultAuthHeader = "Authorization";
+    public static const string DefaultAuthScheme = "Bearer ";
+    public static const string DefaultApiPrefix = "/api";
+
+    // 默认 SEO / 爬虫协议入口路由定义
+    public static const string DefaultLlmsTxtPath = "/.well-known/llms.txt";
+    public static const string DefaultSitemapPath = "/sitemap.xml";
+    public static const string DefaultRobotsTxtPath = "/robots.txt";
+
+    // 标准 MIME 协议定义
+    public static const string MimeJson = "application/json";
+    public static const string MimeJsonUtf8 = "application/json; charset=utf-8";
+    public static const string MimeHtmlUtf8 = "text/html; charset=utf-8";
+    public static const string MimePlainUtf8 = "text/plain; charset=utf-8";
+    public static const string MimeEventStream = "text/event-stream; charset=utf-8";
+    public static const string MimeXmlUtf8 = "application/xml; charset=utf-8";
+}
+
+public class ListQuery {
+    private int page;
+    private int limit;
+    private string order;
+    private bool desc;
+    private string kw;
+
+    public ListQuery() {
+        this.page = 1;
+        this.limit = HttpLimits.DefaultPageLimit;
+        this.order = "";
+        this.desc = true;
+        this.kw = "";
+    }
+
+    // 设置当前页码并返回自身
+    public ListQuery SetPage(int page) { this.page = page >= 1 ? page : 1; return this; }
+    // 设置每页条数并返回自身
+    public ListQuery SetLimit(int limit) { this.limit = limit >= 1 ? limit : 1; return this; }
+    // 设置排序字段并返回自身
+    public ListQuery SetOrder(string order) { this.order = order != null ? order : ""; return this; }
+    // 设置是否降序并返回自身
+    public ListQuery SetDesc(bool desc) { this.desc = desc; return this; }
+    // 设置关键词并返回自身
+    public ListQuery SetKw(string kw) { this.kw = kw != null ? kw : ""; return this; }
+
+    // 页码（从 1 起）。
+    public int Page() { return this.page; }
+    // 每页行数（钳制在 [1, max]）。
+    public int Limit() { return this.limit; }
+    // 排序键（由控制器映射到具体列）。
+    public string Order() { return this.order; }
+    // 是否降序（仅 `?dir=asc` 得到升序）。
+    public bool Desc() { return this.desc; }
+    // 搜索文本（未搜索时为 ""）。
+    public string Kw() { return this.kw; }
+
+    public int Skip() {
+        long p = this.page > 1 ? (long)(this.page - 1) : 0L;
+        long l = this.limit > 0 ? (long)this.limit : 1L;
+        long off = p * l;
+        return off > 2147483647L ? 2147483647 : (int)off;
+    }
+
+    // an empty list still reads as "第 1 / 1 页").
+    public int Pages(int total) {
+        if (total <= 0) { return 1; }
+        int lim = this.limit > 0 ? this.limit : 1;
+        return (total - 1) / lim + 1;
+    }
+
+    public string QueryString() {
+        StringBuilder sb = new StringBuilder();
+        sb.Append("limit=");
+        sb.Append(Convert.ToString(this.limit));
+        if (this.order.Length > 0) {
+            sb.Append("&order=");
+            sb.Append(Encoding.UrlEncode(this.order));
+            if (this.desc) { sb.Append("&dir=desc"); } else { sb.Append("&dir=asc"); }
+        }
+        if (this.kw.Length > 0) {
+            sb.Append("&kw=");
+            sb.Append(Encoding.UrlEncode(this.kw));
+        }
+        return sb.ToString();
+    }
+
+    public static ListQuery From(HttpContext ctx, string defOrder, int defLimit,
+                                 int maxLimit) {
+        ListQuery q = new ListQuery();
+        int safeMax = maxLimit >= 1 ? maxLimit : HttpLimits.DefaultMaxPageLimit;
+        int safeDef = defLimit >= 1 ? defLimit : HttpLimits.DefaultPageLimit;
+        if (safeDef > safeMax) { safeDef = safeMax; }
+        string safeOrder = defOrder != null ? defOrder : "";
+        if (ctx == null) {
+            q.page = 1;
+            q.limit = safeDef;
+            q.order = safeOrder;
+            return q;
+        }
+        q.page = ctx.InInt("page", 1);
+        if (q.page < 1) { q.page = 1; }
+        q.limit = ctx.InInt("limit", safeDef);
+        if (q.limit < 1) { q.limit = safeDef; }
+        if (q.limit > safeMax) { q.limit = safeMax; }
+        q.order = ctx.In("order");
+        if (q.order.Length == 0) { q.order = safeOrder; }
+        q.desc = ctx.In("dir") != "asc";
+        q.kw = ctx.InText("kw").Trim();
+        return q;
+    }
+}
+
+public class Listing {
+    // 列表响应 JSON（{"items","total","page","limit","pages"}）；
+    // items 是已序列化的行 JSON，经 PutJson 挂树（能解析就保型嵌入，
+    // 解析不出按字符串存——无论如何不会产出非法 JSON），空时输出 []。
+    public static string Json(string itemsJson, int total, ListQuery q) {
+        string safeItems = itemsJson != null ? itemsJson : "";
+        ListQuery safeQ = q != null ? q : new ListQuery();
+        int safeTotal = total >= 0 ? total : 0;
+        JsonValue o = JsonValue.NewObject();
+        o.PutJson("items", safeItems.Length == 0 ? "[]" : safeItems);
+        o.PutInt("total", safeTotal);
+        o.PutInt("page", safeQ.Page());
+        o.PutInt("limit", safeQ.Limit());
+        o.PutInt("pages", safeQ.Pages(safeTotal));
+        return o.ToJson();
+    }
+}
+
+public class RowList {
+    private string name;
+    private List<StrMap> rows;
+
+    public RowList(string name) {
+        this.name = name;
+        this.rows = new List<StrMap>();
+    }
+
+    public string Name() { return this.name; }
+    public List<StrMap> Rows() { return this.rows; }
+}
+
+public class StrMap {
+    private Dictionary<string, string> map;
+
+    public StrMap() {
+        this.map = null;
+    }
+
+    // 键数；尚未写入过为 0。
+    public int Count() {
+        if (this.map == null) { return 0; }
+        return this.map.Count;
+    }
+
+    // 写入键值（首次写入时才创建底层字典）。
+    public void Set(string key, string val) {
+        if (key == null) { return; }
+        if (this.map == null) {
+            this.map = new Dictionary<string, string>();
+        }
+        this.map[key] = val;
+    }
+
+    // 是否含该键。
+    public bool Has(string key) {
+        if (this.map == null || key == null) { return false; }
+        return this.map.ContainsKey(key);
+    }
+
+    // 取值；缺失返回空串。
+    public string Get(string key) { return this.GetOr(key, ""); }
+
+    // 取值；缺失返回 def。
+    public string GetOr(string key, string def) {
+        if (this.map == null || key == null) { return def; }
+        string val;
+        if (this.map.TryGetValue(key, out val)) { return val; }
+        return def;
+    }
+
+    // 单次探测取值：命中返回 true 并经 val 带出（Has + Get 会哈希两次）。
+    public bool TryGet(string key, out string val) {
+        val = "";
+        if (this.map == null || key == null) { return false; }
+        return this.map.TryGetValue(key, out val);
+    }
+
+    // 清空底层字典（保留已分配容量，避免后续写入反复 new Dictionary）。
+    public void Clear() {
+        if (this.map != null) {
+            this.map.Clear();
+        }
+    }
+
+    // 删除键。
+    public void Remove(string key) {
+        if (this.map == null || key == null) { return; }
+        this.map.Remove(key);
+    }
+
+    // 零中间列表直接将当前键值映射写出为 JSON 对象（由编译器 foreach 原地遍历底层哈希槽）。
+    public void WriteJsonObject(Zan.Json.JsonWriter w) {
+        if (w == null) { return; }
+        w.WriteStartObject();
+        if (this.map != null) {
+            foreach (string k in this.map) {
+                string v = "";
+                this.map.TryGetValue(k, out v);
+                w.WriteProperty(k, v != null ? v : "");
+            }
+        }
+        w.WriteEndObject();
+    }
+
+    public List<string> Keys() {
+        List<string> ks = new List<string>();
+        if (this.map != null) {
+            foreach (string k in this.map) {
+                ks.Add(k);
+            }
+        }
+        return ks;
+    }
+}

@@ -1,9 +1,10 @@
-using Zan.Net.Http;
-using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Threading;
+using System;
 using Zan.Json;
+using Zan.Net.Http;
 
 namespace Zan.Web;
 
@@ -449,5 +450,31 @@ public class RequestTrace {
 
     internal void AttachTo(HttpContext ctx) {
         ctx.Trace = this;
+    }
+}
+
+internal struct RequestExecutionSlice {
+    public long tid;
+    public long startUs;
+    public long elapsedUs;
+    public long cpu;
+    public long bytes;
+}
+
+internal class RequestWait {
+    public string file;
+    public string kind;
+    public int line;
+    public int column;
+    public long offsetUs;
+    public long elapsedUs;
+
+    public RequestWait(string file, string kind, int line, int column, long offsetUs, long elapsedUs) {
+        this.file = file;
+        this.kind = kind;
+        this.line = line;
+        this.column = column;
+        this.offsetUs = offsetUs;
+        this.elapsedUs = elapsedUs;
     }
 }

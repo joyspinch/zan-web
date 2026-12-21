@@ -1,0 +1,123 @@
+using System.Collections.Generic;
+using System;
+
+namespace Zan.Web;
+
+public class RouteHitDoc {
+    public string route;
+    public long count;
+    public long avg_us;
+
+    public RouteHitDoc() {
+        this.route = "";
+        this.count = 0;
+        this.avg_us = 0;
+    }
+
+    public RouteHitDoc(string route, long count, long avg_us) {
+        this.route = route;
+        this.count = count;
+        this.avg_us = avg_us;
+    }
+
+    public string Route() { return this.route; }
+    public long Count() { return this.count; }
+    public long AvgUs() { return this.avg_us; }
+
+    public RouteHitDoc SetRoute(string v) { this.route = v; return this; }
+    public RouteHitDoc SetCount(long v) { this.count = v; return this; }
+    public RouteHitDoc SetAvgUs(long v) { this.avg_us = v; return this; }
+}
+
+/// <summary>
+/// 跨进程共享内存路由属性与查找结果实体模型
+/// </summary>
+public class RouteInfo {
+    private bool found;
+    private int auth;       // 1: 需要登录会话
+    private int perm;       // 权限位掩码
+    private int menu;       // 1: 显示在导航菜单
+    private int routeIdx;   // 路由槽位索引
+    private string handler;
+
+    public RouteInfo() {
+        this.found = false;
+        this.auth = 0;
+        this.perm = 0;
+        this.menu = 0;
+        this.routeIdx = -1;
+        this.handler = "";
+    }
+
+    public RouteInfo(bool found, int auth, int perm, int menu, int routeIdx, string handler) {
+        this.found = found;
+        this.auth = auth;
+        this.perm = perm;
+        this.menu = menu;
+        this.routeIdx = routeIdx;
+        this.handler = handler;
+    }
+
+    public bool Found() { return this.found; }
+    public int Auth() { return this.auth; }
+    public int Perm() { return this.perm; }
+    public int Menu() { return this.menu; }
+    public int RouteIdx() { return this.routeIdx; }
+    public string Handler() { return this.handler; }
+}
+
+public class RouteStatEntry {
+    private string key;
+    private long hash;
+
+    public RouteStatEntry(string key, long hash) {
+        this.key = key;
+        this.hash = hash;
+    }
+
+    public string Key() { return this.key; }
+    public long Hash() { return this.hash; }
+}
+
+public class StaticMount {
+    private string prefix;
+    private string root;
+    private int maxAge;
+
+    public StaticMount(string prefix, string root, int maxAge) {
+        this.prefix = prefix;
+        this.root = root;
+        this.maxAge = maxAge;
+    }
+
+    public string Prefix() { return this.prefix; }
+    public string Root() { return this.root; }
+    public int MaxAge() { return this.maxAge; }
+    public void SetMaxAge(int maxAge) { this.maxAge = maxAge; }
+}
+
+public class WebAppStatusDoc {
+    public int total_requests;
+    public int active_connections;
+    public List<RouteHitDoc> routes;
+
+    public WebAppStatusDoc() {
+        this.total_requests = 0;
+        this.active_connections = 0;
+        this.routes = new List<RouteHitDoc>();
+    }
+
+    public WebAppStatusDoc(int totalRequests, int activeConnections, List<RouteHitDoc> routes) {
+        this.total_requests = totalRequests;
+        this.active_connections = activeConnections;
+        this.routes = routes;
+    }
+
+    public int TotalRequests() { return this.total_requests; }
+    public int ActiveConnections() { return this.active_connections; }
+    public List<RouteHitDoc> Routes() { return this.routes; }
+
+    public WebAppStatusDoc SetTotalRequests(int v) { this.total_requests = v; return this; }
+    public WebAppStatusDoc SetActiveConnections(int v) { this.active_connections = v; return this; }
+    public WebAppStatusDoc SetRoutes(List<RouteHitDoc> v) { this.routes = v; return this; }
+}

@@ -1,0 +1,52 @@
+using System;
+
+namespace Zan.Web;
+
+// 分布式与集中式会话持久化统一抽象接口（支持单机内存、Redis 或分布式 KV 存储插拔）
+public interface ISessionStorage {
+    // 签发会话令牌
+    string Issue(string uid, int nowSeconds, int ttlSeconds);
+
+    // 查询会话令牌对应的用户 ID（过期返回空串）
+    string UserOf(string token, int nowSeconds);
+
+    // 撤销/删除指定会话
+    bool Remove(string token);
+
+    // 清空会话
+    void Clear();
+}
+
+public class LockLease {
+    private string key;
+    private long owner;
+
+    public LockLease(string key, long owner) {
+        this.key = key;
+        this.owner = owner;
+    }
+
+    public string Key() { return this.key; }
+    public long Owner() { return this.owner; }
+}
+
+// WebSocket 集群分布式跨节点背板接口（用于横向扩展时跨节点推送）
+public interface IWsBackplane {
+    // 发布集群级通信动作（action 可取: "broadcast", "user", "group"）
+    void Publish(string action, string target, string payload);
+}
+
+// 基于委托的轻量级背板适配器
+public class ActionWsBackplane : IWsBackplane {
+    private WsBackplanePublishHandler handler;
+
+    public ActionWsBackplane(WsBackplanePublishHandler handler) {
+        this.handler = handler;
+    }
+
+    public void Publish(string action, string target, string payload) {
+        if (this.handler != null) {
+            this.handler(action, target, payload);
+        }
+    }
+}
