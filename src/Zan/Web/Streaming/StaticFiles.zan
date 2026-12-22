@@ -5,7 +5,7 @@ namespace Zan.Web;
 
 // 静态资源文件服务中间件：提供 CSS/JS/字体/图片的高性能流式分发与缓存控制。
 public class StaticFiles {
-    private static object stateLock = new object();
+    private static string stateLock = "Zan.Web.StaticFiles.stateLock";
     private static string prefix = "";
     private static string root = "";
     private static int maxAge = HttpLimits.DefaultTtlSeconds;
@@ -194,7 +194,13 @@ public class StaticFiles {
     }
 
     public static void ServeStream(HttpContext ctx, string rel, Stream file) {
-        StaticFiles.ServeStreamMount(ctx, rel, file, StaticFiles.prefix, StaticFiles.maxAge);
+        string p = "";
+        int age = HttpLimits.DefaultTtlSeconds;
+        lock (StaticFiles.stateLock) {
+            p = StaticFiles.prefix;
+            age = StaticFiles.maxAge;
+        }
+        StaticFiles.ServeStreamMount(ctx, rel, file, p, age);
     }
 
     public static void ServeStreamMount(HttpContext ctx, string rel, Stream file, string urlPrefix, int ageSeconds) {
@@ -235,7 +241,13 @@ public class StaticFiles {
     }
 
     public static void Answer(HttpContext ctx, string rel, byte[] data, int size) {
-        StaticFiles.AnswerMount(ctx, StaticFiles.prefix, StaticFiles.maxAge, rel, data, size);
+        string p = "";
+        int age = HttpLimits.DefaultTtlSeconds;
+        lock (StaticFiles.stateLock) {
+            p = StaticFiles.prefix;
+            age = StaticFiles.maxAge;
+        }
+        StaticFiles.AnswerMount(ctx, p, age, rel, data, size);
     }
 
     public static void AnswerMount(HttpContext ctx, string urlPrefix, int ageSeconds, string rel, byte[] data, int size) {

@@ -20,7 +20,7 @@ public class Csrf {
     public static string CookieName = "csrf_token";
     public static string HeaderName = "X-CSRF-Token";
     public static string FormName = "_csrf";
-    private static object stateLock = new object();
+    private static string stateLock = "Zan.Web.Csrf.stateLock";
     private static List<string> skips;
 
     // 统一配置 CSRF Cookie、请求头与表单字段名；空串保持当前值不变。
@@ -29,6 +29,14 @@ public class Csrf {
             if (cookieName != null && cookieName.Length > 0) { Csrf.CookieName = cookieName; }
             if (headerName != null && headerName.Length > 0) { Csrf.HeaderName = headerName; }
             if (formName != null && formName.Length > 0) { Csrf.FormName = formName; }
+        }
+    }
+
+    private static void SnapshotNames(out string cookieName, out string headerName, out string formName) {
+        lock (Csrf.stateLock) {
+            cookieName = Csrf.CookieName;
+            headerName = Csrf.HeaderName;
+            formName = Csrf.FormName;
         }
     }
 
@@ -84,8 +92,12 @@ public class Csrf {
         bool safe = ctx.Method() == "GET" || ctx.Method() == "HEAD"
             || ctx.Method() == "OPTIONS";
         if (safe) {
-            if (ctx.Cookie(Csrf.CookieName).Length == 0) {
-                ctx.SetCookieJs(Csrf.CookieName, Csrf.NewToken(), HttpLimits.DefaultCsrfTokenTtlSeconds);
+            string cookieName = "";
+            string unusedHeader = "";
+            string unusedForm = "";
+            Csrf.SnapshotNames(out cookieName, out unusedHeader, out unusedForm);
+            if (ctx.Cookie(cookieName).Length == 0) {
+                ctx.SetCookieJs(cookieName, Csrf.NewToken(), HttpLimits.DefaultCsrfTokenTtlSeconds);
             }
             return true;
         }
@@ -101,9 +113,13 @@ public class Csrf {
             ctx.Text("cross-site request rejected");
             return false;
         }
-        string cookie = ctx.Cookie(Csrf.CookieName);
-        string sent = ctx.Header(Csrf.HeaderName);
-        if (sent.Length == 0) { sent = ctx.Form(Csrf.FormName); }
+        string cookieName = "";
+        string headerName = "";
+        string formName = "";
+        Csrf.SnapshotNames(out cookieName, out headerName, out formName);
+        string cookie = ctx.Cookie(cookieName);
+        string sent = ctx.Header(headerName);
+        if (sent.Length == 0) { sent = ctx.Form(formName); }
         if (cookie.Length == 0 || sent.Length == 0
             || !Csrf.ConstantTimeEquals(cookie, sent)) {
             ctx.Status(403, "Forbidden");

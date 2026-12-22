@@ -4,7 +4,7 @@ using System.Collections.Generic;
 namespace Zan.Web;
 
 public class MenuBuilder {
-    private static object stateLock = new object();
+    private static string stateLock = "Zan.Web.MenuBuilder.stateLock";
     // Display name per URL segment ("system" -> "系统"). Lazy to avoid static ARC leak.
     private static StrMap labels = null;
     private static List<string> sections = null;
