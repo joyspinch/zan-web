@@ -37,7 +37,7 @@ public interface IWsBackplane {
 }
 
 // 基于委托的轻量级背板适配器
-public class ActionWsBackplane : IWsBackplane {
+internal class ActionWsBackplane : IWsBackplane {
     private WsBackplanePublishHandler handler;
 
     public ActionWsBackplane(WsBackplanePublishHandler handler) {

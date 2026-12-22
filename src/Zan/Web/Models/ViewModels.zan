@@ -104,7 +104,7 @@ public class VNode {
     public VNode SetElseBody(List<VNode> elseBody) { this.elseBody = elseBody; return this; }
 }
 
-public class VNodeKind {
+internal class VNodeKind {
     // 节点类型编码：字面量文本
     public static const int Literal = 0;
     // 转义 HTML 变量

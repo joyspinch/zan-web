@@ -7,7 +7,7 @@ namespace Zan.Web;
 
 // The streamer owns a partial spool until every byte and close succeed.
 // A successful return transfers ownership to the request's HttpContext.
-public class HttpUploadStreamer {
+internal class HttpUploadStreamer {
     private static void DeletePartial(string path) {
         try {
             if (File.Exists(path)) { File.Delete(path); }

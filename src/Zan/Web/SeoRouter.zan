@@ -5,7 +5,7 @@ namespace Zan.Web;
 // GEO / 搜索引擎优化 (SEO) 路由分发器：
 // 统一管理 /.well-known/llms.txt、/llms.txt、/.well-known/llms-full.txt、
 // /robots.txt 以及 /sitemap.xml 的协议端点路由挂载与内容协商分发。
-public class SeoRouter {
+internal class SeoRouter {
 
     // 挂载 LLMS 规范文档端点（支持静态对象与动态委托内容源）。
     public static void MountLlms(WebApp app) {

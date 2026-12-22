@@ -8,7 +8,7 @@ namespace Zan.Web;
 
 // HTTP Server-Sent Events (SSE) 流式传输器：
 // 负责 SSE 协议握手、事件帧打包、保活 Ping 帧发送及底层 TCP/TLS 背压流式循环写出。
-public class HttpSseStreamer {
+internal class HttpSseStreamer {
 
     // 开启 SSE 流式连接通道：发送标准响应头，接管底层 TCP/TLS 连接并标记统计指标。
     public static async bool Open(HttpContext ctx) {
