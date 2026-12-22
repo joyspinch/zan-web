@@ -110,6 +110,19 @@ public partial class HttpContext {
 
     public void CloseHijack() {
         this.hijacked = false;
+        this.streamClosed = true;
+    }
+
+    private System.Threading.AsyncLock EnsureStreamWriteLock() {
+        System.Threading.AsyncLock wl = this.streamWriteLock;
+        if (wl != null) { return wl; }
+        lock (this) {
+            if (this.streamWriteLock == null) {
+                this.streamWriteLock = new System.Threading.AsyncLock();
+            }
+            wl = this.streamWriteLock;
+        }
+        return wl;
     }
 
     public void RecordFrame(long bytes) {
@@ -127,10 +140,31 @@ public partial class HttpContext {
     }
 
     public async bool SendAllTcp(string data) {
-        if (this.tlsStream != null) {
-            return await HttpSseStreamer.SendAllTls(this.tlsStream, data);
+        if (this.streamClosed || (this.conn == null && this.tlsStream == null)) {
+            return false;
         }
-        return await HttpSseStreamer.SendAllTcp(this.conn, data);
+        System.Threading.AsyncLock wl = this.EnsureStreamWriteLock();
+        bool locked = false;
+        try {
+            await wl.Enter();
+            locked = true;
+        } catch (Exception _ex) {
+            locked = false;
+        }
+        if (!locked) { return false; }
+        bool sent = false;
+        try {
+            if (!this.streamClosed) {
+                if (this.tlsStream != null) {
+                    sent = await HttpSseStreamer.SendAllTls(this.tlsStream, data);
+                } else {
+                    sent = await HttpSseStreamer.SendAllTcp(this.conn, data);
+                }
+            }
+        } finally {
+            wl.Exit();
+        }
+        return sent;
     }
 
     public async bool SseSend(string name, string data) {

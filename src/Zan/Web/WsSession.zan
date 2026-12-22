@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using Zan.Net.Sockets;
 using Zan.Net.Tls;
 using Zan.Net.WebSocket;
@@ -13,6 +14,9 @@ public class WsSession : IDisposable {
     private WsReader reader;
     private WsWriter writer;
     private WsAssembler asm;
+    // 协程感知写互斥锁：串行化多线程/多后台协程并发推送、保活 Ping 与 Pong/Close 控制帧写出，
+    // 防止套接字背压挂起期间共享 WsWriter.buf 被重入改写或帧字节交错撕裂。
+    private AsyncLock writeLock;
     // HTTP 协议升级源上下文：继承超时重置与流式性能指标。
     private HttpContext ctx;
     private bool open;
@@ -26,6 +30,7 @@ public class WsSession : IDisposable {
         this.reader = reader;
         this.writer = writer;
         this.asm = asm;
+        this.writeLock = new AsyncLock();
         this.ctx = ctx;
         this.open = true;
         this.lastOpcode = WsOpcode.Text;
@@ -38,6 +43,7 @@ public class WsSession : IDisposable {
         this.reader = reader;
         this.writer = writer;
         this.asm = asm;
+        this.writeLock = new AsyncLock();
         this.ctx = ctx;
         this.open = true;
         this.lastOpcode = WsOpcode.Text;
@@ -49,6 +55,9 @@ public class WsSession : IDisposable {
         if (this.open) {
             this.open = false;
         }
+        if (this.writeLock != null) {
+            this.writeLock.Close();
+        }
         if (this.tls != null) {
             this.tls.Close();
             this.tls = null;
@@ -56,6 +65,31 @@ public class WsSession : IDisposable {
         if (this.client != null) {
             this.client.Dispose();
             this.client = null;
+        }
+    }
+
+    private async bool EnterWriteAsync() {
+        AsyncLock wl = this.writeLock;
+        if (!this.open || wl == null) { return false; }
+        bool locked = false;
+        try {
+            await wl.Enter();
+            locked = true;
+        } catch (Exception _ex) {
+            locked = false;
+        }
+        if (!locked) { return false; }
+        if (!this.open || this.writer == null || (this.tls == null && this.client == null)) {
+            wl.Exit();
+            return false;
+        }
+        return true;
+    }
+
+    private void ExitWrite() {
+        AsyncLock wl = this.writeLock;
+        if (wl != null) {
+            wl.Exit();
         }
     }
 
@@ -81,10 +115,6 @@ public class WsSession : IDisposable {
                     // （1009）：对端声明一个 2GB 的帧不能把缓冲撑到 OOM。
                     await this.Close(total == -3 ? 1009 : 1002);
                     return null;
-                }
-                if (this.writer.Pending()) {
-                    bool flushed = await this.FlushOut();
-                    if (!flushed) { return null; }
                 }
                 int got = await this.reader.FillMore(timeoutMs);
                 this.Touch();
@@ -118,17 +148,15 @@ public class WsSession : IDisposable {
                 WsFrame pong = WsFrame.RawFrame(
                     WsOpcode.Pong, frame.payload, frame.payloadLen);
                 byte[] encoded = pong.Encode();
-                this.writer.Append(encoded,
-                    WsFrame.HeaderLen(frame.payloadLen) + frame.payloadLen);
+                bool pongOk = await this.SendRawBytes(
+                    encoded, WsFrame.HeaderLen(frame.payloadLen) + frame.payloadLen);
+                if (!pongOk) { return null; }
                 continue;
             }
             if (frame.opcode == WsOpcode.Pong) { continue; }
             if (frame.opcode == WsOpcode.Close) {
                 // 礼貌收尾：回一个空 Close 帧再断开（RFC 6455 §5.5.1），兼容明文与 TLS。
-                byte[] enc2 = WsFrame.CloseFrame().Encode();
-                this.writer.Append(enc2, 2);
-                bool _f = await this.FlushOut();
-                this.open = false;
+                await this.SendCloseReplyAndShut(WsFrame.CloseFrame().Encode(), 2);
                 return null;
             }
 
@@ -147,51 +175,102 @@ public class WsSession : IDisposable {
         return null;
     }
 
+    private async bool SendRawBytes(byte[] encoded, int len) {
+        if (encoded == null || len <= 0) { return false; }
+        if (!await this.EnterWriteAsync()) { return false; }
+        bool ok = false;
+        try {
+            this.writer.Append(encoded, len);
+            ok = await this.FlushOutLocked();
+        } finally {
+            this.ExitWrite();
+        }
+        return ok;
+    }
+
+    private async void SendCloseReplyAndShut(byte[] encoded, int len) {
+        AsyncLock wl = this.writeLock;
+        if (wl == null) {
+            this.open = false;
+            return;
+        }
+        bool locked = false;
+        try {
+            if (this.open) {
+                await wl.Enter();
+                locked = true;
+            }
+        } catch (Exception _ex) {
+            locked = false;
+        }
+        if (!locked) {
+            this.open = false;
+            return;
+        }
+        try {
+            if (this.open) {
+                this.open = false;
+                if (this.writer != null && (this.tls != null || this.client != null)
+                    && encoded != null && len > 0) {
+                    this.writer.Append(encoded, len);
+                    bool _f = await this.FlushOutLocked();
+                }
+            }
+        } finally {
+            this.ExitWrite();
+        }
+    }
+
     private async bool FlushUnmaskedFrame(int opcode, string data, int len) {
         if (!this.open || this.writer == null || data == null || len < 0
             || len > HttpLimits.MaxWsFrameBytes || len > data.Length) { return false; }
-        this.writer.AppendUnmaskedFrame(opcode, data, len);
+        if (!await this.EnterWriteAsync()) { return false; }
         bool ok = false;
-        if (this.client != null) {
-            int sync = this.writer.TryFlushSync(this.client);
-            if (sync >= 0) {
-                this.Touch();
-                ok = true;
-            } else if (sync <= -2) {
-                this.open = false;
-                return false;
-            } else {
-                ok = await this.FlushOut();
-            }
-        } else if (this.tls != null) {
-            int want = this.writer.len;
-            long sr = this.tls.TrySendViewSyncRaw(new StringView((nint)this.writer.buf, want));
-            if (sr == (long)want) {
-                this.writer.len = 0;
-                this.Touch();
-                ok = true;
-            } else if (sr == -1L) {
-                this.open = false;
-                return false;
-            } else {
-                int sent = sr <= -2L ? (int)((-sr) - 2L) : (sr > 0L ? (int)sr : 0);
-                if (sent > 0 && sent <= want) {
-                    int rem = want - sent;
-                    if (rem > 0) { Buffer.BlockCopy(this.writer.buf, sent, this.writer.buf, 0, rem); }
-                    this.writer.len = rem;
-                }
-                if (this.writer.len == 0) {
-                    int flushed = await this.tls.SendBytesAsync(this.writer.buf, 0, 0);
-                    if (flushed < 0) { this.open = false; return false; }
+        try {
+            this.writer.AppendUnmaskedFrame(opcode, data, len);
+            if (this.client != null) {
+                int sync = this.writer.TryFlushSync(this.client);
+                if (sync >= 0) {
                     this.Touch();
                     ok = true;
+                } else if (sync <= -2) {
+                    this.open = false;
                 } else {
-                    ok = await this.FlushOut();
+                    ok = await this.FlushOutLocked();
                 }
+            } else if (this.tls != null) {
+                int want = this.writer.len;
+                long sr = this.tls.TrySendViewSyncRaw(new StringView((nint)this.writer.buf, want));
+                if (sr == (long)want) {
+                    this.writer.len = 0;
+                    this.Touch();
+                    ok = true;
+                } else if (sr == -1L) {
+                    this.open = false;
+                } else {
+                    int sent = sr <= -2L ? (int)((-sr) - 2L) : (sr > 0L ? (int)sr : 0);
+                    if (sent > 0 && sent <= want) {
+                        int rem = want - sent;
+                        if (rem > 0) { Buffer.BlockCopy(this.writer.buf, sent, this.writer.buf, 0, rem); }
+                        this.writer.len = rem;
+                    }
+                    if (this.writer.len == 0) {
+                        int flushed = await this.tls.SendBytesAsync(this.writer.buf, 0, 0);
+                        if (flushed < 0) {
+                            this.open = false;
+                        } else {
+                            this.Touch();
+                            ok = true;
+                        }
+                    } else {
+                        ok = await this.FlushOutLocked();
+                    }
+                }
+            } else {
+                this.open = false;
             }
-        } else {
-            this.open = false;
-            return false;
+        } finally {
+            this.ExitWrite();
         }
         if (ok && this.ctx != null) {
             this.ctx.RecordFrame(len);
@@ -211,23 +290,15 @@ public class WsSession : IDisposable {
     public async bool Ping() {
         if (!this.open || this.writer == null) { return false; }
         byte[] encoded = WsFrame.PingFrame().Encode();
-        this.writer.Append(encoded, 2);
-        return await this.FlushOut();
+        return await this.SendRawBytes(encoded, 2);
     }
 
     public async void Close(int code) {
         if (!this.open) { return; }
-        this.open = false;
-        if (this.writer == null || (this.tls == null && this.client == null)) { return; }
-        byte[] enc = WsFrame.CloseFrameWithCode(code).Encode();
-        this.writer.Append(enc, 4);
-        int _f = this.tls != null
-            ? await this.writer.FlushTls(this.tls)
-            : await this.writer.Flush(this.client);
+        await this.SendCloseReplyAndShut(WsFrame.CloseFrameWithCode(code).Encode(), 4);
     }
 
-    // 把写缓冲里挂起的帧推到对端；失败即关闭会话并返回 false。
-    public async bool FlushOut() {
+    private async bool FlushOutLocked() {
         if (this.writer == null || (this.tls == null && this.client == null)) {
             this.open = false;
             return false;
@@ -241,6 +312,18 @@ public class WsSession : IDisposable {
         }
         this.Touch();
         return true;
+    }
+
+    // 把写缓冲里挂起的帧推到对端；失败即关闭会话并返回 false。
+    public async bool FlushOut() {
+        if (!await this.EnterWriteAsync()) { return false; }
+        bool ok = false;
+        try {
+            ok = await this.FlushOutLocked();
+        } finally {
+            this.ExitWrite();
+        }
+        return ok;
     }
 
     // 经升级来源的 HttpContext 续期连接空闲窗口；独立构造的会话无操作。

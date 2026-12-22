@@ -64,6 +64,8 @@ public partial class HttpContext : IDisposable {
     internal HttpDeadlineToken deadlineSlot;
     internal int streamIdleMs;
     internal HttpFramer framer;
+    internal System.Threading.AsyncLock streamWriteLock;
+    internal bool streamClosed;
 
     // 构造请求上下文：解析 query，并对 POST/PUT/PATCH 的 urlencoded 或 multipart 正文做表单解析。
     public HttpContext(HttpRequest req, string remoteIp) {
@@ -117,6 +119,8 @@ public partial class HttpContext : IDisposable {
         this.deadlineSlot = null;
         this.streamIdleMs = HttpLimits.DefaultTimeoutMs;
         this.framer = null;
+        this.streamWriteLock = null;
+        this.streamClosed = false;
         this.ParseInitialQueryAndForm(req, deferBodyParse);
     }
 
@@ -153,6 +157,11 @@ public partial class HttpContext : IDisposable {
         this.ended = false;
         this.hijacked = false;
         this.wasHijacked = false;
+        this.streamClosed = false;
+        if (this.streamWriteLock != null) {
+            this.streamWriteLock.Close();
+            this.streamWriteLock = null;
+        }
         this.frames = 0;
         this.framesBytes = 0;
         if (req.queryString.Length > 0) {
@@ -180,6 +189,11 @@ public partial class HttpContext : IDisposable {
     }
 
     public void Dispose() {
+        this.streamClosed = true;
+        if (this.streamWriteLock != null) {
+            this.streamWriteLock.Close();
+            this.streamWriteLock = null;
+        }
         this.CleanupUpload();
         this.ReleaseResponseBuf();
         if (this.headers != null) {
@@ -464,21 +478,19 @@ public partial class HttpContext : IDisposable {
         int slot = doc.Get(doc.root, name);
         if (slot < 0) { return ""; }
         int k = doc.KindAt(slot);
-        if (k == 0) { return ""; }
-        if (k == 1) { return "true"; }
-        if (k == 6) { return "false"; }
-        if (k == 2) { return Convert.ToString(doc.LongAt(slot, 0L)); }
+        if (k == 0 || k == 5) { return ""; }
         if (k == 4) {
             StringBuilder sb = new StringBuilder();
             int c = doc.FirstChild(slot);
             int count = doc.Count(slot);
             for (int i = 0; i < count && c >= 0; i = i + 1) {
                 int ck = doc.KindAt(c);
-                string item = ck == 2 ? Convert.ToString(doc.LongAt(c, 0L))
-                    : (ck == 1 ? "true" : (ck == 6 ? "false" : doc.StrAt(c, "").Trim()));
-                if (item.Length > 0) {
-                    if (sb.Length > 0) { sb.Append(","); }
-                    sb.Append(item);
+                if (ck != 0 && ck != 4 && ck != 5) {
+                    string item = doc.StrAt(c, "").Trim();
+                    if (item.Length > 0) {
+                        if (sb.Length > 0) { sb.Append(","); }
+                        sb.Append(item);
+                    }
                 }
                 c = doc.NextSibling(c);
             }
