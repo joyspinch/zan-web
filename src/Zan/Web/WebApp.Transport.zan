@@ -7,6 +7,7 @@ using Zan.Net.Http;
 using Zan.Net.Sockets;
 using Zan.Net.Tls;
 using Zan.Net;
+using Zan.Web.Streaming;
 
 namespace Zan.Web;
 

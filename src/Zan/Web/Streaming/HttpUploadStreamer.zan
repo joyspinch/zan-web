@@ -2,8 +2,9 @@ using System;
 using System.IO;
 using Zan.Net.Http;
 using System.Threading;
+using Zan.Web;
 
-namespace Zan.Web;
+namespace Zan.Web.Streaming;
 
 // The streamer owns a partial spool until every byte and close succeed.
 // A successful return transfers ownership to the request's HttpContext.

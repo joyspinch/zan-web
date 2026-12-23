@@ -3,8 +3,9 @@ using Zan.Diagnostics;
 using Zan.Net.Sockets;
 using Zan.Net.Tls;
 using System.Text;
+using Zan.Web;
 
-namespace Zan.Web;
+namespace Zan.Web.Streaming;
 
 // HTTP Server-Sent Events (SSE) 流式传输器：
 // 负责 SSE 协议握手、事件帧打包、保活 Ping 帧发送及底层 TCP/TLS 背压流式循环写出。

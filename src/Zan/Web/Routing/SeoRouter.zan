@@ -1,6 +1,7 @@
 using System;
+using Zan.Web;
 
-namespace Zan.Web;
+namespace Zan.Web.Routing;
 
 // GEO / 搜索引擎优化 (SEO) 路由分发器：
 // 统一管理 /.well-known/llms.txt、/llms.txt、/.well-known/llms-full.txt、
