@@ -322,8 +322,10 @@ public class Router {
             if (plen > maxLen) { maxLen = plen; }
         }
         this.hasUpperStatic = hasUpper;
-        int cap = 16;
-        while (cap < statCnt * 4) { cap = cap * 2; }
+        long capL = 16L;
+        long targetCap = (long)statCnt * 4L;
+        while (capL < targetCap && capL < 1073741824L) { capL = capL * 2L; }
+        int cap = (int)capL;
         int[] slots = new int[cap];
         Span<int> slotSpan = new Span<int>((nint)slots, cap);
         for (int i = 0; i < cap; i = i + 1) { slotSpan[i] = -1; }
