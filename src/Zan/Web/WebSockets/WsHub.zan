@@ -14,8 +14,8 @@ public class WsHub {
     // 反向索引：session -> allSessions 下标 / 归属 uid 集合 / 归属 group 集合，
     // 使 Register/Unregister 降至 O(1) / O(groups(session))，彻底消除 O(U+G+S) 全表扫。
     private Dictionary<WsSession, int> sessionIndex;
-    private Dictionary<WsSession, List<string>> sessionUsers;
-    private Dictionary<WsSession, List<string>> sessionGroups;
+    private Dictionary<WsSession, HashSet<string>> sessionUsers;
+    private Dictionary<WsSession, HashSet<string>> sessionGroups;
     private IWsBackplane backplane;
     private long lastSendTask;
 
@@ -24,8 +24,8 @@ public class WsHub {
         this.groupMap = new Dictionary<string, List<WsSession>>();
         this.allSessions = new List<WsSession>();
         this.sessionIndex = new Dictionary<WsSession, int>();
-        this.sessionUsers = new Dictionary<WsSession, List<string>>();
-        this.sessionGroups = new Dictionary<WsSession, List<string>>();
+        this.sessionUsers = new Dictionary<WsSession, HashSet<string>>();
+        this.sessionGroups = new Dictionary<WsSession, HashSet<string>>();
         this.backplane = null;
         this.lastSendTask = 0;
     }
@@ -71,13 +71,12 @@ public class WsHub {
                     uList = new List<WsSession>();
                     this.userMap[uid] = uList;
                 }
-                List<string> uNames;
+                HashSet<string> uNames;
                 if (!this.sessionUsers.TryGetValue(session, out uNames)) {
-                    uNames = new List<string>();
+                    uNames = new HashSet<string>();
                     this.sessionUsers[session] = uNames;
                 }
-                if (!uNames.Contains(uid)) {
-                    uNames.Add(uid);
+                if (uNames.Add(uid)) {
                     uList.Add(session);
                 }
             }
@@ -93,13 +92,12 @@ public class WsHub {
                 gList = new List<WsSession>();
                 this.groupMap[group] = gList;
             }
-            List<string> gNames;
+            HashSet<string> gNames;
             if (!this.sessionGroups.TryGetValue(session, out gNames)) {
-                gNames = new List<string>();
+                gNames = new HashSet<string>();
                 this.sessionGroups[session] = gNames;
             }
-            if (!gNames.Contains(group)) {
-                gNames.Add(group);
+            if (gNames.Add(group)) {
                 gList.Add(session);
             }
         }
@@ -114,10 +112,10 @@ public class WsHub {
                 gList.Remove(session);
                 if (gList.Count == 0) { this.groupMap.Remove(group); }
             }
-            List<string> gNames;
+            HashSet<string> gNames;
             if (this.sessionGroups.TryGetValue(session, out gNames)) {
                 gNames.Remove(group);
-                if (gNames.Count == 0) { this.sessionGroups.Remove(session); }
+                if (gNames.IsEmpty()) { this.sessionGroups.Remove(session); }
             }
         }
     }
@@ -137,10 +135,9 @@ public class WsHub {
                 this.allSessions.RemoveAt(last);
                 this.sessionIndex.Remove(session);
             }
-            List<string> uNames;
+            HashSet<string> uNames;
             if (this.sessionUsers.TryGetValue(session, out uNames)) {
-                for (int i = 0; i < uNames.Count; i = i + 1) {
-                    string uid = uNames[i];
+                foreach (string uid in uNames) {
                     List<WsSession> uList;
                     if (this.userMap.TryGetValue(uid, out uList)) {
                         uList.Remove(session);
@@ -149,10 +146,9 @@ public class WsHub {
                 }
                 this.sessionUsers.Remove(session);
             }
-            List<string> gNames;
+            HashSet<string> gNames;
             if (this.sessionGroups.TryGetValue(session, out gNames)) {
-                for (int i = 0; i < gNames.Count; i = i + 1) {
-                    string grp = gNames[i];
+                foreach (string grp in gNames) {
                     List<WsSession> gList;
                     if (this.groupMap.TryGetValue(grp, out gList)) {
                         gList.Remove(session);
