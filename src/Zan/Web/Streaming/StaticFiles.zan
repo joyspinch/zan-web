@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Text;
 
 namespace Zan.Web;
 
@@ -133,15 +134,17 @@ public class StaticFiles {
 
     // 逐段检查 rootDir 下的相对路径是否包含符号链接，阻断 symlink 逃逸。
     private static bool HasSymlinkSegment(string rootDir, string rel) {
-        string cur = Directory.ReadPath(rootDir);
+        StringBuilder cur = new StringBuilder();
+        cur.Append(Directory.ReadPath(rootDir));
         int start = 0;
         int n = rel.Length;
         while (start < n) {
             int slash = rel.IndexOf("/", start);
-            string seg = slash < 0 ? rel.Substring(start) : rel.Substring(start, slash - start);
-            if (seg.Length > 0) {
-                cur = cur + "/" + seg;
-                if (Directory.IsSymlink(cur)) { return true; }
+            int segLen = slash < 0 ? (n - start) : (slash - start);
+            if (segLen > 0) {
+                cur.Append("/");
+                cur.Append(rel.Substring(start, segLen));
+                if (Directory.IsSymlink(cur.ToString())) { return true; }
             }
             if (slash < 0) { break; }
             start = slash + 1;
