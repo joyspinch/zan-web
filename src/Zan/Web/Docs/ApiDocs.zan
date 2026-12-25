@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Text;
 
+using Zan.Json;
 using Zan.Web;
 
 namespace Zan.Web.Docs;
@@ -73,24 +74,6 @@ public class ApiDocs {
         + "\"msg\":{\"type\":\"string\",\"description\":\"提示文案\"},"
         + "\"data\":{\"description\":\"业务数据，可为 null\"}}}";
 
-    private static void AppendJsonStr(StringBuilder sb, string v) {
-        if (v == null) {
-            sb.Append("null");
-            return;
-        }
-        sb.Append("\"");
-        Encoding.JsonEscapeTo(sb, v);
-        sb.Append("\"");
-    }
-
-    private static void AppendJsonArrayStr(StringBuilder sb, string v) {
-        sb.Append("\"");
-        if (v != null && v.Length > 0) {
-            Encoding.JsonEscapeTo(sb, v);
-        }
-        sb.Append("\"");
-    }
-
     private static string LowerMethod(string m) {
         if (m == null) { return ""; }
         if (m == "GET") { return "get"; }
@@ -103,16 +86,20 @@ public class ApiDocs {
         return m.ToLower();
     }
 
-    // 单遍 O(R) 路径分组 + 流式 JSON 序列化（零 JsonValue DOM 树分配，与原 JsonValue.ToJson 字节级等价）。
+    // 单遍 O(R) 路径分组 + JsonWriter 流式序列化（零 JsonValue DOM 树分配）。
     public static string SpecJson(WebApp host) {
         List<Route> routes = null;
         if (host != null) { routes = host.Router().All(); }
         int rcount = routes != null ? routes.Count : 0;
 
-        StringBuilder sb = new StringBuilder(rcount * 640 + 256);
-        sb.Append("{\"openapi\":\"3.0.3\",\"info\":{\"title\":");
-        ApiDocs.AppendJsonStr(sb, ApiDocs.title);
-        sb.Append(",\"version\":\"1.0.0\"},\"paths\":{");
+        JsonWriter w = new JsonWriter(new StringBuilder(rcount * 640 + 256));
+        w.WriteStartObject();
+        w.WriteProperty("openapi", "3.0.3");
+        w.Obj("info")
+            .WriteProperty("title", ApiDocs.title)
+            .WriteProperty("version", "1.0.0")
+            .EndObj();
+        w.Obj("paths");
 
         if (rcount > 0) {
             Dictionary<string, List<Route>> groups = new Dictionary<string, List<Route>>();
@@ -131,51 +118,45 @@ public class ApiDocs {
 
             int pcount = pathOrder.Count;
             for (int i = 0; i < pcount; i = i + 1) {
-                if (i > 0) { sb.Append(","); }
                 string pt = pathOrder[i];
-                ApiDocs.AppendJsonStr(sb, pt);
-                sb.Append(":{");
+                w.Obj(pt);
                 List<Route> bucket = groups[pt];
                 int bcount = bucket.Count;
                 for (int k = 0; k < bcount; k = k + 1) {
-                    if (k > 0) { sb.Append(","); }
                     Route rt = bucket[k];
-                    ApiDocs.AppendJsonStr(sb, ApiDocs.LowerMethod(rt.Method()));
-                    sb.Append(":");
-                    ApiDocs.AppendOperation(sb, rt, host);
+                    w.WritePropertyName(ApiDocs.LowerMethod(rt.Method()));
+                    ApiDocs.WriteOperation(w, rt, host);
                 }
-                sb.Append("}");
+                w.EndObj();
             }
         }
 
-        sb.Append("}}");
-        return sb.ToString();
+        w.EndObj();
+        w.EndObj();
+        return w.ToString();
     }
 
-    // 把一条路由流式写成 OpenAPI operation 对象（字段顺序与转义规则与原 JsonValue 路径字节级一致）。
-    private static void AppendOperation(StringBuilder sb, Route rt, WebApp host) {
+    // 把一条路由流式写成 OpenAPI operation 对象。
+    private static void WriteOperation(JsonWriter w, Route rt, WebApp host) {
         string act = rt.Action();
         string sum = rt.GetTitle();
         if (sum.Length == 0) { sum = act; }
-        sb.Append("{\"summary\":");
-        ApiDocs.AppendJsonStr(sb, sum);
-        sb.Append(",\"operationId\":");
-        ApiDocs.AppendJsonStr(sb, act);
-        sb.Append(",\"tags\":[");
-        ApiDocs.AppendJsonArrayStr(sb, ApiDocs.Tag(rt));
-        sb.Append("],\"x-login\":");
-        sb.Append(rt.NeedsLogin() ? "true" : "false");
-        sb.Append(",\"x-auth\":");
-        sb.Append(rt.NeedsAuth() ? "true" : "false");
-        sb.Append(",\"x-menu\":");
-        sb.Append(rt.InMenu() ? "true" : "false");
+        w.WriteStartObject();
+        w.WriteProperty("summary", sum);
+        w.WriteProperty("operationId", act);
+        w.Arr("tags");
+        string tag = ApiDocs.Tag(rt);
+        w.WriteString(tag != null ? tag : "");
+        w.EndArr();
+        w.WriteProperty("x-login", rt.NeedsLogin());
+        w.WriteProperty("x-auth", rt.NeedsAuth());
+        w.WriteProperty("x-menu", rt.InMenu());
 
         List<ApiParam> ps = rt.DocParams();
         int pcount = ps.Count;
         string method = rt.Method();
         bool bodyForm = method != "GET" && method != "HEAD";
-        sb.Append(",\"parameters\":[");
-        bool anyParam = false;
+        w.Arr("parameters");
         bool anyBody = false;
         for (int i = 0; i < pcount; i = i + 1) {
             ApiParam p = ps[i];
@@ -183,50 +164,43 @@ public class ApiDocs {
                 anyBody = true;
                 continue;
             }
-            if (anyParam) { sb.Append(","); }
-            anyParam = true;
-            ApiDocs.AppendParamJson(sb, p);
+            ApiDocs.WriteParamJson(w, p);
         }
-        sb.Append("]");
+        w.EndArr();
 
         if (anyBody) {
-            sb.Append(",\"requestBody\":{\"content\":{\"application/x-www-form-urlencoded\":{\"schema\":{\"type\":\"object\",\"properties\":{");
-            bool firstProp = true;
+            w.Obj("requestBody")
+                .Obj("content")
+                .Obj("application/x-www-form-urlencoded")
+                .Obj("schema")
+                .WriteProperty("type", "object")
+                .Obj("properties");
             for (int i = 0; i < pcount; i = i + 1) {
                 ApiParam p = ps[i];
                 if (p.Source() == "path") { continue; }
-                if (!firstProp) { sb.Append(","); }
-                firstProp = false;
-                ApiDocs.AppendJsonStr(sb, p.Name());
-                sb.Append(":{\"type\":");
-                ApiDocs.AppendJsonStr(sb, p.JsonType());
+                w.Obj(p.Name())
+                    .WriteProperty("type", p.JsonType());
                 string desc = p.Desc();
-                if (desc.Length > 0) {
-                    sb.Append(",\"description\":");
-                    ApiDocs.AppendJsonStr(sb, desc);
-                }
+                if (desc.Length > 0) { w.WriteProperty("description", desc); }
                 string def = p.Default();
-                if (def.Length > 0) {
-                    sb.Append(",\"default\":");
-                    ApiDocs.AppendJsonStr(sb, def);
-                }
-                sb.Append("}");
+                if (def.Length > 0) { w.WriteProperty("default", def); }
+                w.EndObj();
             }
-            sb.Append("},\"required\":[");
-            bool firstReq = true;
+            w.EndObj();
+            w.Arr("required");
             for (int i = 0; i < pcount; i = i + 1) {
                 ApiParam p = ps[i];
                 if (p.Source() == "path" || !p.Required()) { continue; }
-                if (!firstReq) { sb.Append(","); }
-                firstReq = false;
-                ApiDocs.AppendJsonArrayStr(sb, p.Name());
+                string pn = p.Name();
+                w.WriteString(pn != null ? pn : "");
             }
-            sb.Append("]}}}}");
+            w.EndArr();
+            w.EndObj().EndObj().EndObj().EndObj();
         }
 
-        sb.Append(",\"responses\":");
-        ApiDocs.AppendResponses(sb, rt, host, method);
-        sb.Append("}");
+        w.WritePropertyName("responses");
+        ApiDocs.WriteResponses(w, rt, host, method);
+        w.EndObj();
     }
 
     private static bool IsDefaultApiPattern(string pat) {
@@ -237,7 +211,7 @@ public class ApiDocs {
         return p.Length > plen && (p[plen] & 255) == 47 && p.StartsWith(HttpLimits.DefaultApiPrefix);
     }
 
-    private static void AppendResponses(StringBuilder sb, Route rt, WebApp host, string method) {
+    private static void WriteResponses(JsonWriter w, Route rt, WebApp host, string method) {
         string rawKind = rt.MetaGet("ResponseKind");
         string kind = rawKind.Length > 0 ? rawKind.ToLower() : "";
         string pat = rt.Pattern();
@@ -253,68 +227,84 @@ public class ApiDocs {
             }
         }
 
-        sb.Append("{\"200\":");
+        w.WriteStartObject();
+        w.Obj("200");
         if (stream) {
-            sb.Append("{\"description\":\"事件流已建立，服务端持续推送\",\"content\":{\"text/event-stream\":{\"schema\":{\"type\":\"string\"},\"example\":\"event: metrics\\ndata: {\\\"requests\\\":{\\\"count\\\":128}}\\n\\n\"}}}");
+            w.WriteProperty("description", "事件流已建立，服务端持续推送");
+            w.Obj("content")
+                .Obj("text/event-stream")
+                .Obj("schema").WriteProperty("type", "string").EndObj()
+                .WriteProperty("example", "event: metrics\ndata: {\"requests\":{\"count\":128}}\n\n")
+                .EndObj()
+                .EndObj();
         } else if (json) {
-            sb.Append("{\"description\":\"成功\",\"content\":{\"application/json\":{\"schema\":");
-            sb.Append(ApiDocs.ENVELOPE_SCHEMA_JSON);
-            sb.Append(",\"example\":{\"code\":\"0000\",\"msg\":\"ok\",\"data\":null}}}}");
+            w.WriteProperty("description", "成功");
+            w.Obj("content")
+                .Obj("application/json")
+                .WriteRawProperty("schema", ApiDocs.ENVELOPE_SCHEMA_JSON)
+                .Obj("example")
+                .WriteProperty("code", "0000")
+                .WriteProperty("msg", "ok")
+                .WriteNullProperty("data")
+                .EndObj()
+                .EndObj()
+                .EndObj();
         } else {
-            sb.Append("{\"description\":\"页面\",\"content\":{\"text/html\":{\"schema\":{\"type\":\"string\"}}}}");
+            w.WriteProperty("description", "页面");
+            w.Obj("content")
+                .Obj("text/html")
+                .Obj("schema").WriteProperty("type", "string").EndObj()
+                .EndObj()
+                .EndObj();
         }
+        w.EndObj();
 
         if (json || stream) {
-            sb.Append(",\"400\":");
-            ApiDocs.AppendErrorResponse(sb, "参数不合法", ApiDocs.err400Code, ApiDocs.err400Msg);
+            w.WritePropertyName("400");
+            ApiDocs.WriteErrorResponse(w, "参数不合法", ApiDocs.err400Code, ApiDocs.err400Msg);
         }
         if (rt.NeedsLogin() || rt.NeedsAuth()) {
-            sb.Append(",\"401\":");
-            ApiDocs.AppendErrorResponse(sb, "未登录或登录已过期", ApiDocs.err401Code, ApiDocs.err401Msg);
-            sb.Append(",\"403\":");
-            ApiDocs.AppendErrorResponse(sb, "没有该操作的权限", ApiDocs.err403Code, ApiDocs.err403Msg);
+            w.WritePropertyName("401");
+            ApiDocs.WriteErrorResponse(w, "未登录或登录已过期", ApiDocs.err401Code, ApiDocs.err401Msg);
+            w.WritePropertyName("403");
+            ApiDocs.WriteErrorResponse(w, "没有该操作的权限", ApiDocs.err403Code, ApiDocs.err403Msg);
         }
         if (json) {
-            sb.Append(",\"404\":");
-            ApiDocs.AppendErrorResponse(sb, "对象不存在", ApiDocs.err404Code, ApiDocs.err404Msg);
+            w.WritePropertyName("404");
+            ApiDocs.WriteErrorResponse(w, "对象不存在", ApiDocs.err404Code, ApiDocs.err404Msg);
         }
-        sb.Append("}");
+        w.EndObj();
     }
 
     // 一个错误状态响应（信封 schema + 示例）。
-    private static void AppendErrorResponse(StringBuilder sb, string desc, string code, string msg) {
-        sb.Append("{\"description\":");
-        ApiDocs.AppendJsonStr(sb, desc);
-        sb.Append(",\"content\":{\"application/json\":{\"schema\":");
-        sb.Append(ApiDocs.ENVELOPE_SCHEMA_JSON);
-        sb.Append(",\"example\":{\"code\":");
-        ApiDocs.AppendJsonStr(sb, code);
-        sb.Append(",\"msg\":");
-        ApiDocs.AppendJsonStr(sb, msg);
-        sb.Append("}}}}");
+    private static void WriteErrorResponse(JsonWriter w, string desc, string code, string msg) {
+        w.WriteStartObject();
+        w.WriteProperty("description", desc);
+        w.Obj("content")
+            .Obj("application/json")
+            .WriteRawProperty("schema", ApiDocs.ENVELOPE_SCHEMA_JSON)
+            .Obj("example")
+            .WriteProperty("code", code)
+            .WriteProperty("msg", msg)
+            .EndObj()
+            .EndObj()
+            .EndObj();
+        w.EndObj();
     }
 
     // 一个 OpenAPI parameter 对象（in 取 path/query）。
-    private static void AppendParamJson(StringBuilder sb, ApiParam p) {
-        sb.Append("{\"name\":");
-        ApiDocs.AppendJsonStr(sb, p.Name());
-        sb.Append(",\"in\":");
-        ApiDocs.AppendJsonStr(sb, p.Source());
-        sb.Append(",\"required\":");
-        sb.Append(p.Required() ? "true" : "false");
+    private static void WriteParamJson(JsonWriter w, ApiParam p) {
+        w.WriteStartObject();
+        w.WriteProperty("name", p.Name());
+        w.WriteProperty("in", p.Source());
+        w.WriteProperty("required", p.Required());
         string desc = p.Desc();
-        if (desc.Length > 0) {
-            sb.Append(",\"description\":");
-            ApiDocs.AppendJsonStr(sb, desc);
-        }
-        sb.Append(",\"schema\":{\"type\":");
-        ApiDocs.AppendJsonStr(sb, p.JsonType());
+        if (desc.Length > 0) { w.WriteProperty("description", desc); }
+        w.Obj("schema").WriteProperty("type", p.JsonType());
         string def = p.Default();
-        if (def.Length > 0) {
-            sb.Append(",\"default\":");
-            ApiDocs.AppendJsonStr(sb, def);
-        }
-        sb.Append("}}");
+        if (def.Length > 0) { w.WriteProperty("default", def); }
+        w.EndObj();
+        w.EndObj();
     }
 
     // 提取分组标签：零 Router.SplitPath 分配。
