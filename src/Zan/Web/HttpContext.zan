@@ -254,7 +254,7 @@ public partial class HttpContext : IDisposable {
         try {
             if (File.Exists(path)) { File.Delete(path); }
         } catch (Exception e) {
-            Console.WriteLine("[WebApp upload cleanup] " + e.Message);
+            Console.ErrorWriteLine("[WebApp upload cleanup] " + e.Message);
         }
     }
 

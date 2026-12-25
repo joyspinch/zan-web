@@ -14,7 +14,7 @@ internal class HttpUploadStreamer {
             if (File.Exists(path)) { File.Delete(path); }
         } catch (Exception e) {
             // Preserve the original IO failure; report failed cleanup.
-            Console.WriteLine("[WebApp upload cleanup] " + e.Message);
+            Console.ErrorWriteLine("[WebApp upload cleanup] " + e.Message);
         }
     }
 
