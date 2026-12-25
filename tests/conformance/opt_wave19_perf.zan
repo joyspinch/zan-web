@@ -221,13 +221,7 @@ class OptWave19PerfTest {
         req.rawHeaders = "Host: x\r\nX-Forwarded-For: 198.51.100.7, 10.0.0.2, 10.0.0.1\r\n";
         if (ForwardedHeaders.Resolve("10.0.0.1", req, trusted) != "198.51.100.7") { return false; }
 
-        // View StringView 零分配转义
-        View v = new View();
-        v.Put("t", "<p>{{x}}</p>");
-        ViewData vd = new ViewData();
-        vd.Set("x", "a<b>c&\"d\"'e'");
-        string outHtml = v.Render("t", vd);
-        return outHtml == "<p>a&lt;b&gt;c&amp;&quot;d&quot;&#39;e&#39;</p>";
+        return GeoMeta.HtmlEscape("a<b>c&\"d\"") == "a&lt;b&gt;c&amp;&quot;d&quot;";
     }
 
     static bool CheckCompression() {

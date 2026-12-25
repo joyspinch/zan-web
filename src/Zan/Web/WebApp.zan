@@ -23,7 +23,6 @@ public partial class WebApp : IDisposable {
     // 共享内存表：包含限流、锁和路由计数器，多工作进程间无拷贝共享。
     private Router router;
     private Hooks hooks;
-    private View views;
     private Sessions sessions;
     private ISessionStorage sessionStorage;
     private WebActionFn sessionClearFn;
@@ -109,7 +108,6 @@ public partial class WebApp : IDisposable {
         this.running = false;
         this.router = new Router();
         this.hooks = new Hooks();
-        this.views = null;
         this.sessions = null;
         this.sessionStorage = null;
         this.sessionClearFn = null;
@@ -178,7 +176,6 @@ public partial class WebApp : IDisposable {
     public int Port() { return this.port; }
     public Router Router() { return this.router; }
     public Hooks Hooks() { return this.hooks; }
-    public View GetViews() { return this.views; }
     public Sessions Sessions() {
         if (this.sessions == null) {
             this.sessions = new Sessions();
@@ -341,7 +338,6 @@ public partial class WebApp : IDisposable {
         return report != null ? new RequestTrace(null, report, 0, protocol, startUs) : null;
     }
 
-    public WebApp Views(string dir) { this.views = View.LoadDir(dir); return this; }
     public WebApp MaxBody(int bytes) { this.maxBodyBytes = bytes; return this; }
     public WebApp MaxUpload(int bytes) { this.maxUploadBytes = bytes; return this; }
     public WebApp Timeout(int ms) { this.requestTimeoutMs = ms; return this; }
@@ -606,7 +602,6 @@ public partial class WebApp : IDisposable {
             "http://" + this.host + ":" + Convert.ToString(this.port),
             Convert.ToString(procs), "[OK]");
         b.Info("routes", Convert.ToString(this.router.Count()));
-        if (this.views != null) { b.Info("views", "loaded"); }
         if (this.sessionStorage != null) {
             b.Info("sessions", this.sessionStorage == (ISessionStorage)this.sessions ? "in-memory" : "distributed");
         }

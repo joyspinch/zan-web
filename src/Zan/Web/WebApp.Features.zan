@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace Zan.Web;
 
-// WebApp 功能扩展部分：GEO/SEO 挂载、模板渲染、静态文件、CSRF 豁免与 WebSocket 来源白名单。
+// WebApp 功能扩展部分：GEO/SEO 挂载、静态文件、CSRF 豁免与 WebSocket 来源白名单。
 public partial class WebApp {
     public WebApp UseLlmsTxt(LlmsTxt llms) {
         this.llmsTxt = llms;
@@ -67,16 +67,6 @@ public partial class WebApp {
     public static async void HandleLlmsFullTxt(HttpContext ctx) { await SeoRouter.HandleLlmsFullTxt(ctx); }
     public static async void HandleRobotsTxt(HttpContext ctx) { await SeoRouter.HandleRobotsTxt(ctx); }
     public static async void HandleSitemapXml(HttpContext ctx) { await SeoRouter.HandleSitemapXml(ctx); }
-
-    public string RenderPage(string name, ViewData data) {
-        if (this.views == null) { return ""; }
-        return this.views.RenderPage(name, data);
-    }
-
-    public string RenderFragment(string name, ViewData data) {
-        if (this.views == null) { return ""; }
-        return this.views.Render(name, data);
-    }
 
     public WebApp Mount(string urlPrefix, string dir) {
         return this.Mount(urlPrefix, dir, HttpLimits.DefaultTtlSeconds);

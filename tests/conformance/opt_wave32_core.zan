@@ -11,46 +11,6 @@ class OptWave32Core {
     static async void DummyHandler(HttpContext ctx) {
     }
 
-    static void TestView() {
-        Console.WriteLine("=== VIEW ===");
-        ViewData data = new ViewData();
-        data.Set("title", "A&B <C> \"D\" 'E'");
-        data.Set("rawHtml", "<b>raw</b>");
-        data.Set("flagOn", "1");
-        data.Set("flagZero", "0");
-        data.Set("flagFalse", "false");
-        data.Set("flagEmpty", "");
-        List<StrMap> rows = data.AddList("rows");
-        StrMap r1 = new StrMap();
-        r1.Set("name", "Tom & Jerry");
-        r1.Set("ok", "true");
-        rows.Add(r1);
-        StrMap r2 = new StrMap();
-        r2.Set("name", "PlainName");
-        r2.Set("ok", "0");
-        rows.Add(r2);
-
-        string tpl = "<h1>{{title}}</h1>{{{rawHtml}}}"
-            + "{{#if flagOn}}[ON]{{else}}[OFF]{{/if}}"
-            + "{{#if flagZero}}[Z1]{{else}}[Z0]{{/if}}"
-            + "{{#if flagFalse}}[F1]{{else}}[F0]{{/if}}"
-            + "{{#if flagEmpty}}[E1]{{else}}[E0]{{/if}}"
-            + "{{#each rows}}<li data-ok=\"{{ok}}\">{{name}}{{#if ok}}*{{else}}-{{/if}}</li>{{/each}}"
-            + "|{{content}}|";
-        Console.WriteLine("v1=" + View.RenderStr(tpl, data, null));
-
-        data.Set("content", "<em>slot</em>");
-        Console.WriteLine("v2=" + View.RenderStr("X:{{content}}", data, null));
-
-        // Compiled AST path via View.Compile
-        List<VNode> ast = View.Compile("<p>{{title}}</p>{{#if flagZero}}A{{else}}B{{/if}}");
-        Console.WriteLine("v3=" + Convert.ToString(ast.Count));
-
-        // Unclosed tags parity
-        Console.WriteLine("v4=" + View.RenderStr("pre{{#if flagOn}}no-end", data, null));
-        Console.WriteLine("v5=" + View.RenderStr("pre{{#each rows}}no-end", data, null));
-        Console.WriteLine("v6=" + View.HtmlEscape("clean_text_123") + "|" + View.HtmlEscape("<\"'&>"));
-    }
 
     static void TestApiDocs() {
         Console.WriteLine("=== APIDOCS ===");
@@ -216,7 +176,6 @@ class OptWave32Core {
     }
 
     static void Main() {
-        OptWave32Core.TestView();
         OptWave32Core.TestApiDocs();
         OptWave32Core.TestForwarded();
         OptWave32Core.TestFormParser();
