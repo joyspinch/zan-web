@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using Zan.Text.RegularExpressions;
 
 namespace Zan.Web;
@@ -30,6 +31,9 @@ public class Route {
     // [Custom(ApiMax=n)] 每秒请求上限；0（默认）不限——限流须显式声明。
     private int rateLimit;
     private string rateScope;
+    // 在途并发上限（0 = 不限）；仅在启用 MaxConcurrency(>0) 时懒分配原子计数器，常态零开销。
+    private int maxConcurrency;
+    private AtomicInt activeInFlight;
     private bool needsLogin;  // Authorization = Login: a resolved user is required
     private bool needsAuth;
     private string lockScope;  // [Lock]  request lock: "" none | "user" | "global"
@@ -98,6 +102,8 @@ public class Route {
         this.title = "";
         this.rateLimit = 0;
         this.rateScope = "route";
+        this.maxConcurrency = 0;
+        this.activeInFlight = null;
         this.needsLogin = false;
         this.needsAuth = false;
         this.lockScope = "";
@@ -134,6 +140,8 @@ public class Route {
         this.title = "";
         this.rateLimit = 0;
         this.rateScope = "route";
+        this.maxConcurrency = 0;
+        this.activeInFlight = null;
         this.needsLogin = false;
         this.needsAuth = false;
         this.lockScope = "";
@@ -176,6 +184,14 @@ public class Route {
     }
     // 只设限流维度不改上限。
     public Route RateBy(string scope) { this.rateScope = scope; return this; }
+    // 在途并发上限（防慢接口打爆连接池/协程池）；0 表示不限。
+    public Route MaxConcurrency(int max) {
+        this.maxConcurrency = max > 0 ? max : 0;
+        if (this.maxConcurrency > 0 && this.activeInFlight == null) {
+            this.activeInFlight = new AtomicInt(0);
+        }
+        return this;
+    }
     // 要求已解析的登录用户（未登录 401）。
     public Route Login() { this.needsLogin = true; return this; }
     // 要求登录 + 对 `action` 的权限（无权 403）；蕴含 Login。
@@ -253,6 +269,20 @@ public class Route {
     public string Title() { return this.title; }
     public int RateLimit() { return this.rateLimit; }
     public string RateScope() { return this.rateScope; }
+    public int MaxConcurrencyLimit() { return this.maxConcurrency; }
+    public int ActiveInFlight() { return this.activeInFlight != null ? (int)this.activeInFlight.Load() : 0; }
+    internal bool TryEnterConcurrency() {
+        if (this.maxConcurrency <= 0 || this.activeInFlight == null) { return true; }
+        long live = this.activeInFlight.Increment();
+        if (live <= (long)this.maxConcurrency) { return true; }
+        long _back = this.activeInFlight.Decrement();
+        return false;
+    }
+    internal void LeaveConcurrency() {
+        if (this.activeInFlight != null) {
+            long _back = this.activeInFlight.Decrement();
+        }
+    }
     public bool NeedsLogin() { return this.needsLogin; }
     public bool NeedsAuth() { return this.needsAuth; }
     public string LockScope() { return this.lockScope; }

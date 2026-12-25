@@ -90,6 +90,8 @@ public partial class WebApp : IDisposable {
     private List<string> extraApiPrefixes;
     private string[] customErrorBodies;
     private int globalLimit;
+    private int maxInFlight;
+    private AtomicInt activeInFlight;
     private AtomicInt[] totalRequestsShards;
     private AtomicInt activeConnections;
     private bool reusePort;
@@ -142,6 +144,8 @@ public partial class WebApp : IDisposable {
         this.extraApiPrefixes = null;
         this.customErrorBodies = null;
         this.globalLimit = 0;
+        this.maxInFlight = 0;
+        this.activeInFlight = null;
         this.totalRequestsShards = new AtomicInt[16];
         for (int i = 0; i < 16; i = i + 1) {
             this.totalRequestsShards[i] = new AtomicInt(0);
@@ -346,6 +350,28 @@ public partial class WebApp : IDisposable {
         this.globalLimit = perSecond;
         if (perSecond > 0) { this.rateCheckFn = WebApp.CheckRouteRateLimit; }
         return this;
+    }
+    // 单进程全局在途请求并发上限（防慢查询/慢上游堆积打垮连接池）；0 表示不限。
+    public WebApp MaxConcurrency(int max) {
+        this.maxInFlight = max > 0 ? max : 0;
+        if (this.maxInFlight > 0 && this.activeInFlight == null) {
+            this.activeInFlight = new AtomicInt(0);
+        }
+        return this;
+    }
+    public int GetMaxConcurrency() { return this.maxInFlight; }
+    public int ActiveInFlight() { return this.activeInFlight != null ? (int)this.activeInFlight.Load() : 0; }
+    internal bool TryEnterAppConcurrency() {
+        if (this.maxInFlight <= 0 || this.activeInFlight == null) { return true; }
+        long live = this.activeInFlight.Increment();
+        if (live <= (long)this.maxInFlight) { return true; }
+        long _back = this.activeInFlight.Decrement();
+        return false;
+    }
+    internal void LeaveAppConcurrency() {
+        if (this.activeInFlight != null) {
+            long _back = this.activeInFlight.Decrement();
+        }
     }
     public WebApp LoginPath(string path) { this.loginPath = path; return this; }
     public WebApp SessionCookie(string name) {
@@ -594,6 +620,9 @@ public partial class WebApp : IDisposable {
             + Convert.ToString(this.maxUploadBytes / (1024 * 1024)) + "MB max");
         if (this.globalLimit > 0) {
             b.Info("rate limit", Convert.ToString(this.globalLimit) + " req/s");
+        }
+        if (this.maxInFlight > 0) {
+            b.Info("max concurrency", Convert.ToString(this.maxInFlight) + " in-flight");
         }
         if (this.reusePort) { b.Info("reuseport", "on"); }
         return b;

@@ -1,0 +1,121 @@
+using System;
+using System.Threading;
+using Zan.Net.Http;
+using Zan.Web;
+
+class Program {
+    static int failures = 0;
+    static AtomicInt okCount = new AtomicInt(0);
+    static AtomicInt busyCount = new AtomicInt(0);
+    static AtomicInt retryHeaderCount = new AtomicInt(0);
+    static WebApp currentApp = null;
+
+    static void Check(bool ok, string label) {
+        Console.WriteLine((ok ? "ok " : "FAIL ") + label);
+        if (!ok) { failures = failures + 1; }
+    }
+
+    static async void SlowRoute(HttpContext ctx) {
+        await Task.Delay(80);
+        ctx.Text("slow-ok");
+    }
+
+    static async void BoomAsync(HttpContext ctx) {
+        await Task.Delay(10);
+        throw new Exception("boom-async");
+    }
+
+    static void BoomSync(HttpContext ctx) {
+        throw new Exception("boom-sync");
+    }
+
+    static async void FastRoute(HttpContext ctx) {
+        ctx.Text("fast-ok");
+    }
+
+    static async HttpResponse DispatchGet(WebApp app, string path) {
+        HttpRequest req = HttpRequest.Parse("GET " + path + " HTTP/1.1\r\nHost: local.test\r\n\r\n");
+        return await app.DispatchRequest(req);
+    }
+
+    static async void FireSlow(string path) {
+        HttpResponse resp = await DispatchGet(currentApp, path);
+        if (resp.statusCode == 200 && resp.body == "slow-ok") {
+            long _n = okCount.Increment();
+        } else if (resp.statusCode == 503) {
+            long _n = busyCount.Increment();
+            if (resp.GetHeader("Retry-After") == "1") {
+                long _r = retryHeaderCount.Increment();
+            }
+        }
+        resp.Dispose();
+    }
+
+    static async int Run() {
+        WebApp app = new WebApp("127.0.0.1", 0);
+        currentApp = app;
+        Route slow = app.Get("/slow", SlowRoute).MaxConcurrency(2);
+        Route boomAsync = app.Get("/boom-async", BoomAsync).MaxConcurrency(1);
+        Route boomSync = app.GetSync("/boom-sync", BoomSync).MaxConcurrency(1);
+        Route limited = app.Get("/limited", FastRoute).Limit(1);
+        Route fast = app.Get("/fast", FastRoute);
+
+        // 1. Per-route MaxConcurrency(2): 4 overlapping requests -> 2 succeed, 2 rejected with 503 + Retry-After: 1.
+        long _t1 = Task.Spawn(FireSlow("/slow"));
+        long _t2 = Task.Spawn(FireSlow("/slow"));
+        long _t3 = Task.Spawn(FireSlow("/slow"));
+        long _t4 = Task.Spawn(FireSlow("/slow"));
+        await Task.Delay(250);
+
+        Check(okCount.Load() == 2L, "route MaxConcurrency(2) allows 2 concurrent requests");
+        Check(busyCount.Load() == 2L, "route MaxConcurrency(2) rejects 2 excess requests with 503");
+        Check(retryHeaderCount.Load() == 2L, "503 concurrency rejection emits Retry-After: 1");
+        Check(slow.ActiveInFlight() == 0, "route ActiveInFlight returns to 0 after completion");
+
+        HttpResponse afterSlow = await DispatchGet(app, "/slow");
+        Check(afterSlow.statusCode == 200 && slow.ActiveInFlight() == 0, "route accepts traffic again after draining");
+        afterSlow.Dispose();
+
+        // 2. Global WebApp.MaxConcurrency(1): while /slow is in-flight, /fast gets 503 + Retry-After: 1.
+        app.MaxConcurrency(1);
+        okCount.Store(0);
+        busyCount.Store(0);
+        retryHeaderCount.Store(0);
+        long _t5 = Task.Spawn(FireSlow("/slow"));
+        await Task.Delay(15);
+        HttpResponse globalBusy = await DispatchGet(app, "/fast");
+        await Task.Delay(120);
+        Check(globalBusy.statusCode == 503 && globalBusy.GetHeader("Retry-After") == "1",
+            "global MaxConcurrency(1) sheds cross-route overload with 503 + Retry-After");
+        globalBusy.Dispose();
+        Check(app.ActiveInFlight() == 0, "app ActiveInFlight returns to 0 after draining");
+
+        // 3. Exception safety on both sync and async routes releases counters.
+        HttpResponse rSync = await DispatchGet(app, "/boom-sync");
+        HttpResponse rAsync = await DispatchGet(app, "/boom-async");
+        Check(rSync.statusCode == 500 && boomSync.ActiveInFlight() == 0 && app.ActiveInFlight() == 0,
+            "sync handler exception releases concurrency counters");
+        Check(rAsync.statusCode == 500 && boomAsync.ActiveInFlight() == 0 && app.ActiveInFlight() == 0,
+            "async handler exception releases concurrency counters");
+        rSync.Dispose();
+        rAsync.Dispose();
+
+        // 4. QPS rate limit 429 emits Retry-After: 1.
+        app.MaxConcurrency(0);
+        HttpResponse lim1 = await DispatchGet(app, "/limited");
+        HttpResponse lim2 = await DispatchGet(app, "/limited");
+        Check(lim1.statusCode == 200, "first request within QPS limit succeeds");
+        Check(lim2.statusCode == 429 && lim2.GetHeader("Retry-After") == "1",
+            "429 rate limit response emits Retry-After: 1");
+        lim1.Dispose();
+        lim2.Dispose();
+
+        currentApp = null;
+        app.Dispose();
+
+        Console.WriteLine("failures=" + Convert.ToString(failures));
+        return failures;
+    }
+
+    static int Main() { return await Run(); }
+}

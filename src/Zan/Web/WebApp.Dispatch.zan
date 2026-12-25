@@ -181,6 +181,40 @@ public partial class WebApp {
         if (lockLease != null) { app.Locks().Release(lockLease); }
     }
 
+    private bool TryEnterConcurrency(HttpContext ctx, Route route, RequestTrace trace,
+                                     bool keepAlive, out bool appEntered, out bool routeEntered) {
+        appEntered = false;
+        routeEntered = false;
+        if (this.maxInFlight > 0) {
+            if (!this.TryEnterAppConcurrency()) {
+                if (trace != null) { trace.Fail(-1, "app_concurrency_limit"); }
+                ctx.SetHeader("Retry-After", "1");
+                this.WriteError(ctx, 503, "Service Unavailable", "503", "service unavailable", keepAlive);
+                return false;
+            }
+            appEntered = true;
+        }
+        if (route != null && route.MaxConcurrencyLimit() > 0) {
+            if (!route.TryEnterConcurrency()) {
+                if (appEntered) {
+                    this.LeaveAppConcurrency();
+                    appEntered = false;
+                }
+                if (trace != null) { trace.Fail(-1, "route_concurrency_limit"); }
+                ctx.SetHeader("Retry-After", "1");
+                this.WriteError(ctx, 503, "Service Unavailable", "503", "service unavailable", keepAlive);
+                return false;
+            }
+            routeEntered = true;
+        }
+        return true;
+    }
+
+    private void LeaveConcurrency(Route route, bool appEntered, bool routeEntered) {
+        if (routeEntered && route != null) { route.LeaveConcurrency(); }
+        if (appEntered) { this.LeaveAppConcurrency(); }
+    }
+
     // 纯同步请求派发快路径（零协程分配、零协程调度切换）：
     // 若门控及处理器均可同步完成则直接完成并构建响应返回 true；
     // 若处理器需要 await 或门控需异步解析则安全回退返回 false（且绝不重复执行 Before 钩子或 syncHandler）。
@@ -203,6 +237,8 @@ public partial class WebApp {
         int concShard = this.metrics != null ? this.metrics.EnterShard() : -1;
         long endUs = 0;
         bool needAsyncFallback = false;
+        bool appConcEntered = false;
+        bool routeConcEntered = false;
         try {
             if (!gateRejected) {
                 bool proceed = true;
@@ -210,7 +246,7 @@ public partial class WebApp {
                     proceed = this.DispatchGateSync(ctx, route, keepAlive);
                     if (proceed) { gateAlreadyPassed = true; }
                 }
-                if (proceed) {
+                if (proceed && this.TryEnterConcurrency(ctx, route, trace, keepAlive, out appConcEntered, out routeConcEntered)) {
                     bool lockBlocked;
                     LockLease lockLease = this.AcquireRouteLock(ctx, route, trace, keepAlive, out lockBlocked);
                     if (!lockBlocked) {
@@ -245,6 +281,7 @@ public partial class WebApp {
                 }
             }
         } finally {
+            this.LeaveConcurrency(route, appConcEntered, routeConcEntered);
             if (this.metrics != null) { this.metrics.LeaveShard(concShard); }
         }
         if (needAsyncFallback) {
@@ -262,6 +299,8 @@ public partial class WebApp {
         int dispatchStage = trace != null ? trace.BeginAt("dispatch", startUs, true) : -1;
         int concShard = this.metrics != null ? this.metrics.EnterShard() : -1;
         long endUs = 0;
+        bool appConcEntered = false;
+        bool routeConcEntered = false;
         try {
             if (!gateRejected) {
                 bool proceed = true;
@@ -270,7 +309,7 @@ public partial class WebApp {
                         ? this.DispatchGateSync(ctx, route, keepAlive)
                         : await this.DispatchGate(ctx, route, keepAlive);
                 }
-                if (proceed) {
+                if (proceed && this.TryEnterConcurrency(ctx, route, trace, keepAlive, out appConcEntered, out routeConcEntered)) {
                     bool lockBlocked;
                     LockLease lockLease = this.AcquireRouteLock(ctx, route, trace, keepAlive, out lockBlocked);
                     if (!lockBlocked) {
@@ -301,6 +340,7 @@ public partial class WebApp {
                 }
             }
         } finally {
+            this.LeaveConcurrency(route, appConcEntered, routeConcEntered);
             if (this.metrics != null) { this.metrics.LeaveShard(concShard); }
         }
         this.CompleteDispatchMetrics(ctx, trace, startUs, dispatchStage, endUs);
@@ -316,6 +356,7 @@ public partial class WebApp {
         bool limited = this.LimitExceeded(ctx, route, uid);
         if (limited) {
             if (trace != null) { trace.Fail(stage, "rate_limited"); }
+            ctx.SetHeader("Retry-After", "1");
             ctx.Status(429, "Too Many Requests");
             ctx.Text("rate limit exceeded");
         }
