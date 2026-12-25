@@ -1,0 +1,49 @@
+using System;
+
+namespace Zan.Web.Protocols;
+
+// Workerman 风格 4 字节大端定长头帧协议（[uint32 bodyLen][body]），支持任意
+// 文本或二进制载荷，零歧义解决 TCP 粘包与半包，自带单帧上限防恶意大包。
+public class FrameProtocol : IProtocol {
+    private int maxFrameBytes;
+
+    public FrameProtocol(int maxFrameBytes = 1048576) {
+        this.maxFrameBytes = maxFrameBytes > 0 ? maxFrameBytes : 1048576;
+    }
+
+    public string Name() { return "frame"; }
+
+    public int Input(string buffer) {
+        if (buffer == null || buffer.Length < 4) { return 0; }
+        int b0 = buffer[0] & 255;
+        int b1 = buffer[1] & 255;
+        int b2 = buffer[2] & 255;
+        int b3 = buffer[3] & 255;
+        // 最高位为 1 时超过有符号 2GB 上限，直接判定非法帧。
+        if ((b0 & 128) != 0) { return -1; }
+        int bodyLen = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3;
+        if (bodyLen < 0 || bodyLen > this.maxFrameBytes) { return -1; }
+        int total = 4 + bodyLen;
+        if (buffer.Length < total) { return 0; }
+        return total;
+    }
+
+    public string Decode(string packet) {
+        if (packet == null || packet.Length <= 4) { return ""; }
+        return packet.Substring(4, packet.Length - 4);
+    }
+
+    public string Encode(string payload) {
+        string safe = payload != null ? payload : "";
+        int bodyLen = safe.Length;
+        byte[] frame = new byte[4 + bodyLen];
+        frame[0] = (byte)((bodyLen >> 24) & 255);
+        frame[1] = (byte)((bodyLen >> 16) & 255);
+        frame[2] = (byte)((bodyLen >> 8) & 255);
+        frame[3] = (byte)(bodyLen & 255);
+        if (bodyLen > 0) {
+            Buffer.CopyString(safe, 0, frame, 4, bodyLen);
+        }
+        return frame.ToStr(0, 4 + bodyLen);
+    }
+}

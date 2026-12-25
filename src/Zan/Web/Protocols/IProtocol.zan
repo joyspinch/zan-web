@@ -1,0 +1,23 @@
+using System;
+
+namespace Zan.Web.Protocols;
+
+// Workerman 风格通用应用层协议契约：任何流式传输（TCP/Unix 等）上的自定义
+// 文本或二进制协议只需实现分帧(Input)、解包(Decode)、封包(Encode)三法，即可
+// 直接挂载到 ProtocolServer / Worker 多进程框架运行，无需耦合 HTTP/WebApp。
+public interface IProtocol {
+    // 协议名称（用于日志、连接标识与状态横幅展示，如 "line"、"frame"、"rpc"）。
+    string Name();
+
+    // 流式粘包/半包边界判定：
+    //   > 0 : 缓冲区头部已包含完整一帧，返回该帧的精确字节总长；
+    //   = 0 : 半包，需继续读取更多字节；
+    //   < 0 : 非法或超长帧，服务端将立即断开连接。
+    int Input(string buffer);
+
+    // 将 Input 切出的单帧原始字节解码为业务载荷字符串。
+    string Decode(string packet);
+
+    // 将业务应答载荷封装为可发送的线协议帧字节。
+    string Encode(string payload);
+}

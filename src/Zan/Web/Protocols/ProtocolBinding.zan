@@ -1,0 +1,144 @@
+using System;
+using System.Collections.Generic;
+using Zan.Net;
+using Zan.Net.Sockets;
+
+namespace Zan.Web.Protocols;
+
+// 单条多协议监听绑定：封装监听地址、Worker 进程数、协议编解码器与连接生命周期回调。
+// 内部通过 Worker.onRawConnection 自主驱动分帧、解包、业务派发与封包回写，
+// 完全不依赖 HTTP/WebApp/Router/View，支持 --publish 极简裁剪。
+public class ProtocolBinding {
+    public string transport;
+    public string host;
+    public int port;
+    public int workerCount;
+    public int maxBufferBytes;
+    public IProtocol protocol;
+    public MessageHandler onMessage;
+    public DatagramHandler onPacket;
+    public ConnectionHandler onConnect;
+    public ConnectionCloseHandler onClose;
+    private Worker attachedWorker;
+
+    public ProtocolBinding(string transport, string host, int port, int workerCount, int maxBufferBytes) {
+        this.transport = transport;
+        this.host = host;
+        this.port = port;
+        this.workerCount = workerCount > 0 ? workerCount : 1;
+        this.maxBufferBytes = maxBufferBytes > 0 ? maxBufferBytes : 2097152;
+        this.protocol = null;
+        this.onMessage = null;
+        this.onPacket = null;
+        this.onConnect = null;
+        this.onClose = null;
+        this.attachedWorker = null;
+    }
+
+    public Worker Mount() {
+        string protoName = this.transport;
+        if (this.protocol != null) {
+            string n = this.protocol.Name();
+            if (n != null && n.Length > 0) { protoName = n; }
+        }
+        Worker w = new Worker(this.transport == "udp" ? "udp" : "tcp", this.host, this.port);
+        w.SetName(protoName + "-worker");
+        w.SetCount(this.workerCount);
+        this.attachedWorker = w;
+        if (this.transport == "udp") {
+            w.onPacket = this.onPacket;
+        } else if (this.protocol != null) {
+            w.onRawConnection = this.ServeSock;
+        } else {
+            w.onConnect = this.onConnect;
+            w.onMessage = this.onMessage;
+            w.onClose = this.onClose;
+        }
+        return w;
+    }
+
+    // 纯内存分帧处理（供单测与流式连接复用）：从 buffer 中切出所有完整帧并解码。
+    // 返回 false 表示协议非法或缓冲区超限，调用方应关闭连接。
+    public bool DrainFrames(string buffer, List<string> payloads, out string remainder) {
+        remainder = "";
+        if (this.protocol == null) {
+            if (buffer != null && buffer.Length > 0) { payloads.Add(buffer); }
+            return true;
+        }
+        string cur = buffer != null ? buffer : "";
+        while (cur.Length > 0) {
+            if (cur.Length > this.maxBufferBytes) {
+                remainder = "";
+                return false;
+            }
+            int frameLen = this.protocol.Input(cur);
+            if (frameLen < 0) {
+                remainder = "";
+                return false;
+            }
+            if (frameLen == 0) {
+                break;
+            }
+            if (frameLen > cur.Length) {
+                break;
+            }
+            string rawPacket = frameLen == cur.Length ? cur : cur.Substring(0, frameLen);
+            cur = frameLen == cur.Length ? "" : cur.Substring(frameLen, cur.Length - frameLen);
+            payloads.Add(this.protocol.Decode(rawPacket));
+        }
+        remainder = cur;
+        return true;
+    }
+
+    // 在原始已接受 socket 上运行分帧连接循环（挂入 Worker.onRawConnection）。
+    public async void ServeSock(nint clientSock) {
+        TcpClient client = TcpClient.FromSocket(clientSock);
+        string protoName = this.protocol != null ? this.protocol.Name() : this.transport;
+        Worker owner = this.attachedWorker;
+        Connection conn = owner != null
+            ? owner.NewConnection(clientSock)
+            : new Connection((int)clientSock, clientSock, protoName);
+        if (owner != null) { owner.AddConn(); }
+        string buf = "";
+        List<string> frames = new List<string>();
+        try {
+            if (this.onConnect != null) {
+                await this.onConnect(conn);
+            }
+            while (!conn.IsClosed()) {
+                string chunk = await client.RecvReuseAsync();
+                if (chunk == null || chunk.Length == 0) { break; }
+                buf = buf.Length == 0 ? chunk : (buf + chunk);
+                frames.Clear();
+                string rem = "";
+                bool ok = this.DrainFrames(buf, frames, out rem);
+                buf = rem;
+                if (!ok) { break; }
+                for (int i = 0; i < frames.Count; i = i + 1) {
+                    Worker.BumpStat();
+                    string payload = frames[i];
+                    string reply = "";
+                    if (this.onMessage != null) {
+                        reply = await this.onMessage(conn, payload);
+                        if (reply == null) { reply = ""; }
+                    } else {
+                        reply = payload;
+                    }
+                    if (reply.Length > 0) {
+                        string wire = this.protocol != null ? this.protocol.Encode(reply) : reply;
+                        int _sent = await client.SendAsync(wire);
+                        Worker.BumpSent();
+                    }
+                }
+            }
+        } finally {
+            client.Close();
+            conn.Close();
+            if (owner != null) { owner.DropConn(); }
+            if (this.onClose != null) {
+                try { await this.onClose(conn); }
+                catch { /* best-effort close callback */ }
+            }
+        }
+    }
+}

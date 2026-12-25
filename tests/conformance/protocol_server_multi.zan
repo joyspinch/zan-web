@@ -1,0 +1,126 @@
+using System;
+using System.Collections.Generic;
+using Zan.Net;
+using Zan.Web.Protocols;
+
+// 自定义业务协议：以 ';' 结尾的简易 RPC 帧（验证 IProtocol 外部可扩展性，无需依赖 HTTP/WebApp）。
+class SemicolonRpcProtocol : IProtocol {
+    public string Name() { return "semi-rpc"; }
+
+    public int Input(string buffer) {
+        if (buffer == null || buffer.Length == 0) { return 0; }
+        for (int i = 0; i < buffer.Length; i = i + 1) {
+            if ((buffer[i] & 255) == 59) { return i + 1; }
+        }
+        if (buffer.Length > 1024) { return -1; }
+        return 0;
+    }
+
+    public string Decode(string packet) {
+        if (packet == null || packet.Length == 0) { return ""; }
+        return packet.Substring(0, packet.Length - 1);
+    }
+
+    public string Encode(string payload) {
+        return payload + ";";
+    }
+}
+
+class Program {
+    static async string EchoHandler(Connection conn, string msg) {
+        return "echo:" + msg;
+    }
+
+    static async string UdpEcho(string pkt) {
+        return "udp:" + pkt;
+    }
+
+    static int Main() {
+        // 1. LineProtocol: 粘包 + 半包 + \r\n 剥离 + 超长帧拒绝
+        LineProtocol lineProto = new LineProtocol(32);
+        ProtocolBinding lineBind = new ProtocolBinding("tcp", "127.0.0.1", 0, 1, 1024);
+        lineBind.protocol = lineProto;
+
+        List<string> out1 = new List<string>();
+        string rem1 = "";
+        bool ok1 = lineBind.DrainFrames("PING\r\nHELLO\nPARTIAL", out1, out rem1);
+        if (!ok1 || out1.Count != 2 || out1[0] != "PING" || out1[1] != "HELLO" || rem1 != "PARTIAL") {
+            Console.WriteLine("FAIL: line sticky/half packet");
+            return 1;
+        }
+        List<string> out2 = new List<string>();
+        string rem2 = "";
+        bool ok2 = lineBind.DrainFrames(rem1 + "_DONE\n", out2, out rem2);
+        if (!ok2 || out2.Count != 1 || out2[0] != "PARTIAL_DONE" || rem2 != "") {
+            Console.WriteLine("FAIL: line half packet completion");
+            return 2;
+        }
+        if (lineProto.Encode("OK") != "OK\n" || lineProto.Encode("OK\n") != "OK\n") {
+            Console.WriteLine("FAIL: line encode");
+            return 3;
+        }
+        List<string> outBad = new List<string>();
+        string remBad = "";
+        bool okBad = lineBind.DrainFrames("0123456789012345678901234567890123456789", outBad, out remBad);
+        if (okBad) {
+            Console.WriteLine("FAIL: line oversize should be rejected");
+            return 4;
+        }
+
+        // 2. FrameProtocol: 4 字节大端定长头编解码 + 粘包 + 半包 + 超长拒绝
+        FrameProtocol frameProto = new FrameProtocol(64);
+        ProtocolBinding frameBind = new ProtocolBinding("tcp", "127.0.0.1", 0, 1, 1024);
+        frameBind.protocol = frameProto;
+
+        string f1 = frameProto.Encode("alpha");
+        string f2 = frameProto.Encode("beta-123");
+        if (f1.Length != 9 || f2.Length != 12) {
+            Console.WriteLine("FAIL: frame encode length");
+            return 5;
+        }
+        string combined = f1 + f2.Substring(0, 6);
+        List<string> fout1 = new List<string>();
+        string frem1 = "";
+        bool fok1 = frameBind.DrainFrames(combined, fout1, out frem1);
+        if (!fok1 || fout1.Count != 1 || fout1[0] != "alpha" || frem1.Length != 6) {
+            Console.WriteLine("FAIL: frame sticky/half");
+            return 6;
+        }
+        List<string> fout2 = new List<string>();
+        string frem2 = "";
+        bool fok2 = frameBind.DrainFrames(frem1 + f2.Substring(6, f2.Length - 6), fout2, out frem2);
+        if (!fok2 || fout2.Count != 1 || fout2[0] != "beta-123" || frem2 != "") {
+            Console.WriteLine("FAIL: frame half completion");
+            return 7;
+        }
+        string huge = frameProto.Encode("012345678901234567890123456789012345678901234567890123456789012345");
+        List<string> foutBad = new List<string>();
+        string fremBad = "";
+        bool fokBad = frameBind.DrainFrames(huge, foutBad, out fremBad);
+        if (fokBad) {
+            Console.WriteLine("FAIL: frame oversize should be rejected");
+            return 8;
+        }
+
+        // 3. 自定义 IProtocol + ProtocolServer 多协议组合装配（零 HTTP/WebApp 依赖）
+        ProtocolServer server = new ProtocolServer().MaxBufferBytes(4096);
+        server.AddProtocol("127.0.0.1", 19001, new SemicolonRpcProtocol(), EchoHandler, 2);
+        server.AddProtocol("127.0.0.1", 19002, new FrameProtocol(), EchoHandler, 2);
+        server.AddTcp("127.0.0.1", 19003, EchoHandler, 1);
+        server.AddUdp("127.0.0.1", 19004, UdpEcho, 1);
+        if (server.Count() != 4) {
+            Console.WriteLine("FAIL: server binding count");
+            return 9;
+        }
+        List<string> rpcOut = new List<string>();
+        string rpcRem = "";
+        bool rpcOk = server.BindingAt(0).DrainFrames("GET k1;SET k2 v2;", rpcOut, out rpcRem);
+        if (!rpcOk || rpcOut.Count != 2 || rpcOut[0] != "GET k1" || rpcOut[1] != "SET k2 v2" || rpcRem != "") {
+            Console.WriteLine("FAIL: custom IProtocol framing");
+            return 10;
+        }
+
+        Console.WriteLine("OK: protocol_server_multi");
+        return 0;
+    }
+}

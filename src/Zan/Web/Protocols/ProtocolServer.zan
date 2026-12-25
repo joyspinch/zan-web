@@ -1,0 +1,92 @@
+using System;
+using System.Collections.Generic;
+using Zan.Net;
+
+namespace Zan.Web.Protocols;
+
+// Workerman 风格通用多协议服务器宿主：支持在同一主从多进程模型下托管任意
+// 自定义分帧协议（IProtocol）、原始 TCP、UDP 服务，亦可与 WebServer.Prepare(app, ...)
+// 组合在同一个进程树中并行监听多端口多协议。不引用 WebApp/Router/View，
+// 纯协议微服务经 --publish 可彻底裁剪 HTTP/模板/SEO 代码。
+public class ProtocolServer {
+    private List<ProtocolBinding> bindings;
+    private int maxBufferBytes;
+    private ConnectionHandler defaultOnConnect;
+    private ConnectionCloseHandler defaultOnClose;
+
+    public ProtocolServer() {
+        this.bindings = new List<ProtocolBinding>();
+        this.maxBufferBytes = 2097152;
+        this.defaultOnConnect = null;
+        this.defaultOnClose = null;
+    }
+
+    public ProtocolServer MaxBufferBytes(int bytes) {
+        if (bytes > 0) { this.maxBufferBytes = bytes; }
+        return this;
+    }
+
+    public ProtocolServer OnConnect(ConnectionHandler fn) {
+        this.defaultOnConnect = fn;
+        return this;
+    }
+
+    public ProtocolServer OnClose(ConnectionCloseHandler fn) {
+        this.defaultOnClose = fn;
+        return this;
+    }
+
+    // 注册自定义分帧协议监听端口（如 LineProtocol、FrameProtocol 或业务自研二进制协议）。
+    public ProtocolServer AddProtocol(string host, int port, IProtocol protocol,
+                                      MessageHandler onMessage, int workers = 1) {
+        ProtocolBinding b = new ProtocolBinding("tcp", host, port, workers, this.maxBufferBytes);
+        b.protocol = protocol;
+        b.onMessage = onMessage;
+        b.onConnect = this.defaultOnConnect;
+        b.onClose = this.defaultOnClose;
+        this.bindings.Add(b);
+        return this;
+    }
+
+    // 注册原始流式 TCP 监听端口。
+    public ProtocolServer AddTcp(string host, int port, MessageHandler onMessage, int workers = 1) {
+        ProtocolBinding b = new ProtocolBinding("tcp", host, port, workers, this.maxBufferBytes);
+        b.onMessage = onMessage;
+        b.onConnect = this.defaultOnConnect;
+        b.onClose = this.defaultOnClose;
+        this.bindings.Add(b);
+        return this;
+    }
+
+    // 注册 UDP 数据报监听端口。
+    public ProtocolServer AddUdp(string host, int port, DatagramHandler onPacket, int workers = 1) {
+        ProtocolBinding b = new ProtocolBinding("udp", host, port, workers, this.maxBufferBytes);
+        b.onPacket = onPacket;
+        this.bindings.Add(b);
+        return this;
+    }
+
+    public int Count() { return this.bindings.Count; }
+
+    public ProtocolBinding BindingAt(int index) { return this.bindings[index]; }
+
+    // 装配全部协议 Worker（可与 WebServer.Prepare(app, ...) 联合调用后统一 Worker.RunAll/RunCommand）。
+    public void Prepare(bool daemon = false) {
+        for (int i = 0; i < this.bindings.Count; i = i + 1) {
+            Worker _w = this.bindings[i].Mount();
+        }
+        if (daemon) { Worker.SetDaemonize(true); }
+    }
+
+    public async int Run(bool daemon = false) {
+        this.Prepare(daemon);
+        await Worker.RunAll();
+        return 0;
+    }
+
+    public async int RunCommand(bool daemon = false) {
+        this.Prepare(daemon);
+        await Worker.RunCommand();
+        return 0;
+    }
+}

@@ -1,0 +1,44 @@
+using System;
+
+namespace Zan.Web.Protocols;
+
+// 按换行符（\n，自动剥离可选 \r）切分的通用文本行协议（适用 JSONL、文本 RPC、
+// Redis 内联命令、自定义控制协议等），自带单帧最大字节上限防 OOM。
+public class LineProtocol : IProtocol {
+    private int maxFrameBytes;
+
+    public LineProtocol(int maxFrameBytes = 65536) {
+        this.maxFrameBytes = maxFrameBytes > 0 ? maxFrameBytes : 65536;
+    }
+
+    public string Name() { return "line"; }
+
+    public int Input(string buffer) {
+        if (buffer == null || buffer.Length == 0) { return 0; }
+        int len = buffer.Length;
+        int limit = len < this.maxFrameBytes ? len : this.maxFrameBytes;
+        for (int i = 0; i < limit; i = i + 1) {
+            if ((buffer[i] & 255) == 10) {
+                return i + 1;
+            }
+        }
+        if (len >= this.maxFrameBytes) { return -1; }
+        return 0;
+    }
+
+    public string Decode(string packet) {
+        if (packet == null || packet.Length == 0) { return ""; }
+        int end = packet.Length;
+        if (end > 0 && (packet[end - 1] & 255) == 10) { end = end - 1; }
+        if (end > 0 && (packet[end - 1] & 255) == 13) { end = end - 1; }
+        return end == packet.Length ? packet : packet.Substring(0, end);
+    }
+
+    public string Encode(string payload) {
+        if (payload == null) { return "\n"; }
+        if (payload.Length > 0 && (payload[payload.Length - 1] & 255) == 10) {
+            return payload;
+        }
+        return payload + "\n";
+    }
+}

@@ -171,10 +171,6 @@ public partial class WebApp : IDisposable {
         this.tlsFreeFn = null;
         this.certFile = "";
         this.keyFile = "";
-        // ZAN_REQUEST_PROFILE_CAPACITY is read at startup: capture begins with the first
-        // request, not with the first visit to the monitor page (the lazy accessor alone left
-        // every earlier request unrecorded, contrary to the documented "set before startup").
-        RequestProfiler _profile = this.RequestProfile();
     }
 
     // ---- 基础配置 ----
@@ -292,6 +288,11 @@ public partial class WebApp : IDisposable {
     public WebApp UseRequestProfiler(RequestProfiler profiler) {
         this.requestProfiler = profiler;
         this.SyncTraceHooks();
+        return this;
+    }
+    // 按需开启环境变量驱动的请求剖析（ZAN_REQUEST_PROFILE_CAPACITY）；避免纯轻量 WebApp 构造时静态拉入 RequestProfiler。
+    public WebApp UseEnvRequestProfiler() {
+        RequestProfiler _p = this.RequestProfile();
         return this;
     }
     public RequestProfiler RequestProfile() {
