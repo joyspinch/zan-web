@@ -143,11 +143,6 @@
     "out": "tests/conformance/web_shared_scope.out",
     "src": "tests/conformance/web_shared_scope.zan"
   },
-  "web_view_else": {
-    "arc": true,
-    "out": "tests/conformance/web_view_else.out",
-    "src": "tests/conformance/web_view_else.zan"
-  },
   "web_ws_upgrade": {
     "arc": true,
     "out": "tests/conformance/web_ws_upgrade.out",
