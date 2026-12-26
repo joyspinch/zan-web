@@ -91,7 +91,7 @@ public partial class WebApp {
         return await this.HandleHttp2Request(req, "127.0.0.1");
     }
 
-    internal bool TryHandleHttp2RequestSync(HttpRequest req, string remoteIp, HttpContext ctx, out HttpResponse resp) {
+    internal bool TryHandleHttp2RequestSync(HttpRequest req, string remoteIp, HttpContext ctx, HttpResponse reuseResp, out HttpResponse resp) {
         resp = null;
         if (req.StreamHeadersUs != 0 && this.startTraceFn != null) { return false; }
         try {
@@ -117,10 +117,11 @@ public partial class WebApp {
                 return false;
             }
             Worker.BumpStat();
-            HttpResponse r = new HttpResponse();
+            HttpResponse r = reuseResp != null ? reuseResp : new HttpResponse();
             r.statusCode = ctx.GetStatus();
             r.statusText = ctx.StatusText();
             r.contentType = ctx.ContentType();
+            if (r.headers.Count > 0) { r.headers.Clear(); }
             if (ctx.Headers() != null) {
                 for (int i = 0; i < ctx.Headers().Count; i = i + 1) {
                     r.headers.Add(ctx.Headers()[i]);
@@ -129,8 +130,11 @@ public partial class WebApp {
             if (ctx.IsBinary()) {
                 r.bodyBytes = ctx.BodyBytes();
                 r.bodyBytesLen = ctx.BodyBytesLen();
-            } else if (ctx.ResponseBody() != null) {
-                r.body = ctx.ResponseBody();
+                r.body = "";
+            } else {
+                r.bodyBytes = null;
+                r.bodyBytesLen = 0;
+                r.body = ctx.ResponseBody() != null ? ctx.ResponseBody() : "";
             }
             Worker.BumpSent();
             resp = r;
@@ -651,6 +655,7 @@ internal class Http2RequestBridge {
     private string remoteIp;
     private List<HttpContext> ctxPool;
     private HttpContext syncCtx;
+    private HttpResponse syncResp;
 
     public Http2RequestBridge(WebApp app, string remoteIp) {
         this.app = app;
@@ -668,7 +673,12 @@ internal class Http2RequestBridge {
         } else {
             ctx.ResetForRequest(req, this.remoteIp);
         }
-        return this.app.TryHandleHttp2RequestSync(req, this.remoteIp, ctx, out resp);
+        HttpResponse r = this.syncResp;
+        if (r == null) {
+            r = new HttpResponse();
+            this.syncResp = r;
+        }
+        return this.app.TryHandleHttp2RequestSync(req, this.remoteIp, ctx, r, out resp);
     }
 
     public async HttpResponse Handle(HttpRequest req) {
@@ -702,6 +712,10 @@ internal class Http2RequestBridge {
     }
 
     public void Dispose() {
+        if (this.syncResp != null) {
+            this.syncResp.Dispose();
+            this.syncResp = null;
+        }
         if (this.syncCtx != null) {
             this.syncCtx.Dispose();
             this.syncCtx = null;
