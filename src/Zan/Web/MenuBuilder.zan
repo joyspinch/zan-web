@@ -10,6 +10,11 @@ public class MenuBuilder {
     private static List<string> sections = null;
     private static List<string> stripPrefixes = null;
     private static List<string> excludedPaths = null;
+    // 只读热路径无锁不可变快照（写路径在 stateLock 下写时复制发布）。
+    private static string[] stripPrefixesSnapshot = null;
+    private static string[] excludedSnapshot = null;
+    private static string[] sectionsSnapshot = null;
+    private static string[] sectionLabelsSnapshot = null;
     // 菜单项图标缺省值（可通过 DefaultIcon 配置覆盖）。
     private static string defaultIcon = "mdi:antenna";
 
@@ -31,6 +36,15 @@ public class MenuBuilder {
         return MenuBuilder.stripPrefixes;
     }
 
+    private static void RebuildStripSnapshotLocked() {
+        int n = MenuBuilder.stripPrefixes != null ? MenuBuilder.stripPrefixes.Count : 0;
+        string[] snap = new string[n];
+        for (int i = 0; i < n; i = i + 1) {
+            snap[i] = MenuBuilder.stripPrefixes[i];
+        }
+        MenuBuilder.stripPrefixesSnapshot = snap;
+    }
+
     // 注册分组推断时需要剥离的首段路由前缀（默认已含 "admin"、"api"）。
     public static void StripPrefix(string prefix) {
         if (prefix == null || prefix.Length == 0) { return; }
@@ -42,6 +56,7 @@ public class MenuBuilder {
                 if (list[i] == p) { return; }
             }
             list.Add(p);
+            MenuBuilder.RebuildStripSnapshotLocked();
         }
     }
 
@@ -49,6 +64,7 @@ public class MenuBuilder {
     public static void ClearStripPrefixes() {
         lock (MenuBuilder.stateLock) {
             MenuBuilder.stripPrefixes = new List<string>();
+            MenuBuilder.stripPrefixesSnapshot = new string[0];
         }
     }
 
@@ -63,20 +79,25 @@ public class MenuBuilder {
                 if (MenuBuilder.excludedPaths[i] == path) { return; }
             }
             MenuBuilder.excludedPaths.Add(path);
+            int n = MenuBuilder.excludedPaths.Count;
+            string[] snap = new string[n];
+            for (int i = 0; i < n; i = i + 1) {
+                snap[i] = MenuBuilder.excludedPaths[i];
+            }
+            MenuBuilder.excludedSnapshot = snap;
         }
     }
 
     private static bool IsExcluded(Route r) {
         if (r == null) { return true; }
         if (r.MetaGet("Hidden") == "true") { return true; }
+        string[] snap = MenuBuilder.excludedSnapshot;
+        if (snap == null) { return false; }
         string pt = r.Pattern();
-        lock (MenuBuilder.stateLock) {
-            if (MenuBuilder.excludedPaths == null) { return false; }
-            for (int i = 0; i < MenuBuilder.excludedPaths.Count; i = i + 1) {
-                if (MenuBuilder.excludedPaths[i] == pt) { return true; }
-            }
-            return false;
+        for (int i = 0; i < snap.Length; i = i + 1) {
+            if (snap[i] == pt) { return true; }
         }
+        return false;
     }
 
     // 声明 URL 路由段对应的菜单分组名称与排序。
@@ -89,6 +110,16 @@ public class MenuBuilder {
                 MenuBuilder.sections.Add(segment);
             }
             MenuBuilder.labels.Set(segment, label);
+            int n = MenuBuilder.sections.Count;
+            string[] segSnap = new string[n];
+            string[] lblSnap = new string[n];
+            for (int i = 0; i < n; i = i + 1) {
+                string s = MenuBuilder.sections[i];
+                segSnap[i] = s;
+                lblSnap[i] = MenuBuilder.labels.Get(s);
+            }
+            MenuBuilder.sectionLabelsSnapshot = lblSnap;
+            MenuBuilder.sectionsSnapshot = segSnap;
         }
     }
 
@@ -150,9 +181,7 @@ public class MenuBuilder {
 
             string icon = r.MetaGet("Icon");
             if (icon.Length == 0) {
-                lock (MenuBuilder.stateLock) {
-                    icon = MenuBuilder.defaultIcon;
-                }
+                icon = MenuBuilder.defaultIcon;
             }
             n.SetIcon(icon);
             string explicitComp = r.MetaGet("Component");
@@ -221,71 +250,81 @@ public class MenuBuilder {
         segLen = 0;
         hasSecond = false;
         if (pattern == null || pattern.Length == 0) { return; }
-        lock (MenuBuilder.stateLock) {
-            List<string> stripped = MenuBuilder.EnsureStripPrefixesLocked();
-            int strippedCount = stripped.Count;
-            int n = pattern.Length;
-            int i = 0;
-            bool foundFirst = false;
-            while (i < n) {
-                while (i < n && (pattern[i] & 255) == 47) { i = i + 1; }
-                int e = i;
-                while (e < n && (pattern[e] & 255) != 47) { e = e + 1; }
-                int len = e - i;
-                if (len > 0 && (pattern[i] & 255) != 123) {
-                    if (!foundFirst) {
-                        bool skip = false;
-                        for (int j = 0; j < strippedCount; j = j + 1) {
+        string[] stripped = MenuBuilder.stripPrefixesSnapshot;
+        int n = pattern.Length;
+        int i = 0;
+        bool foundFirst = false;
+        while (i < n) {
+            while (i < n && (pattern[i] & 255) == 47) { i = i + 1; }
+            int e = i;
+            while (e < n && (pattern[e] & 255) != 47) { e = e + 1; }
+            int len = e - i;
+            if (len > 0 && (pattern[i] & 255) != 123) {
+                if (!foundFirst) {
+                    bool skip = false;
+                    if (stripped == null) {
+                        skip = MenuBuilder.SliceEqualsStr(pattern, i, len, "admin")
+                            || MenuBuilder.SliceEqualsStr(pattern, i, len, "api");
+                    } else {
+                        for (int j = 0; j < stripped.Length; j = j + 1) {
                             if (MenuBuilder.SliceEqualsStr(pattern, i, len, stripped[j])) {
                                 skip = true;
                                 break;
                             }
                         }
-                        if (!skip) {
-                            segStart = i;
-                            segLen = len;
-                            foundFirst = true;
-                        }
-                    } else {
-                        hasSecond = true;
-                        return;
                     }
+                    if (!skip) {
+                        segStart = i;
+                        segLen = len;
+                        foundFirst = true;
+                    }
+                } else {
+                    hasSecond = true;
+                    return;
                 }
-                i = e;
             }
+            i = e;
         }
     }
 
     private static string GroupFromSeg(string path, int segStart, int segLen, bool hasSecond) {
         if (segLen == 0) { return ""; }
-        string seg = path.Substring(segStart, segLen);
-        lock (MenuBuilder.stateLock) {
-            if (MenuBuilder.labels != null) {
-                string named = MenuBuilder.labels.Get(seg);
-                if (named.Length > 0) { return named; }
-                if (!hasSecond && !MenuBuilder.labels.Has(seg)) { return ""; }
-            } else if (!hasSecond) {
-                return "";
+        string[] segs = MenuBuilder.sectionsSnapshot;
+        string[] lbls = MenuBuilder.sectionLabelsSnapshot;
+        if (segs != null && lbls != null) {
+            int cnt = segs.Length;
+            if (lbls.Length < cnt) { cnt = lbls.Length; }
+            bool found = false;
+            for (int i = 0; i < cnt; i = i + 1) {
+                if (MenuBuilder.SliceEqualsStr(path, segStart, segLen, segs[i])) {
+                    found = true;
+                    string named = lbls[i];
+                    if (named != null && named.Length > 0) { return named; }
+                    break;
+                }
             }
+            if (!hasSecond && !found) { return ""; }
+        } else if (!hasSecond) {
+            return "";
         }
-        return MenuBuilder.CapitalizeFirst(seg);
+        return MenuBuilder.CapitalizeFirst(path.Substring(segStart, segLen));
     }
 
     private static int OrderFromSeg(string group, string path, int segStart, int segLen) {
         if (group == null || group.Length == 0) { return -1; }
-        lock (MenuBuilder.stateLock) {
-            if (MenuBuilder.sections == null) { return 1; }
-            int cnt = MenuBuilder.sections.Count;
-            for (int i = 0; i < cnt; i = i + 1) {
-                string s = MenuBuilder.sections[i];
-                if ((segLen > 0 && MenuBuilder.SliceEqualsStr(path, segStart, segLen, s))
-                    || (segLen == 0 && s.Length == 0)
-                    || (MenuBuilder.labels != null && MenuBuilder.labels.Get(s) == group)) {
-                    return (i + 1) * 10;
-                }
+        string[] segs = MenuBuilder.sectionsSnapshot;
+        if (segs == null) { return 1; }
+        string[] lbls = MenuBuilder.sectionLabelsSnapshot;
+        int cnt = segs.Length;
+        for (int i = 0; i < cnt; i = i + 1) {
+            string s = segs[i];
+            if ((segLen > 0 && MenuBuilder.SliceEqualsStr(path, segStart, segLen, s))
+                || (segLen == 0 && s.Length == 0)
+                || (lbls != null && i < lbls.Length && lbls[i] == group)) {
+                return (i + 1) * 10;
             }
-            return 1;
         }
+        return 1;
     }
 
     // pages do.

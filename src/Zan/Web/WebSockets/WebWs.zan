@@ -16,6 +16,7 @@ public class WebWs {
     // 跨域部署的升级白名单：同源之外还允许发起 WS 握手的 Origin
     // （原样串比较）。应用在装配期经 <see cref="AllowOrigin"/> 登记。
     private static List<string> extraOrigins;
+    private static string[] extraOriginsSnapshot;
 
     // 登记一个允许升级的跨域 Origin（如 "https://app.example.com"，
     // 与 CORS allowOrigin 同形）。同源本身始终放行，无需登记。
@@ -26,6 +27,12 @@ public class WebWs {
                 WebWs.extraOrigins = new List<string>();
             }
             WebWs.extraOrigins.Add(origin);
+            int n = WebWs.extraOrigins.Count;
+            string[] snap = new string[n];
+            for (int i = 0; i < n; i = i + 1) {
+                snap[i] = WebWs.extraOrigins[i];
+            }
+            WebWs.extraOriginsSnapshot = snap;
         }
     }
 
@@ -95,12 +102,10 @@ public class WebWs {
         if (ctx.App() != null && ctx.App().HasWsOrigin(origin)) {
             return true;
         }
-        lock (WebWs.originLock) {
-            if (WebWs.extraOrigins != null) {
-                int n = WebWs.extraOrigins.Count;
-                for (int i = 0; i < n; i = i + 1) {
-                    if (WebWs.extraOrigins[i] == origin) { return true; }
-                }
+        string[] snap = WebWs.extraOriginsSnapshot;
+        if (snap != null) {
+            for (int i = 0; i < snap.Length; i = i + 1) {
+                if (snap[i] == origin) { return true; }
             }
         }
         return false;

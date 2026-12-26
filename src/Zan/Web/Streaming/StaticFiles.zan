@@ -12,7 +12,10 @@ public class StaticFiles {
     private static int maxAge = HttpLimits.DefaultTtlSeconds;
     public static const int MaxFileBytes = HttpLimits.MaxStaticFileBytes;
     private static List<StaticMount> mounts = null;
+    // 只读热路径无锁不可变快照：写路径（Mount/MaxAge/RegisterMime）在 stateLock 下写时复制替换。
+    private static StaticMount[] mountsSnapshot = null;
     private static Dict<string, string> mimeTypes = null;
+    private static Dict<string, string> mimeSnapshot = null;
     private static bool customMimeRegistered = false;
 
     private static Dict<string, string> EnsureMimesLocked() {
@@ -40,6 +43,20 @@ public class StaticFiles {
         return StaticFiles.mimeTypes;
     }
 
+    private static void RebuildMountsSnapshotLocked() {
+        if (StaticFiles.mounts == null || StaticFiles.mounts.Count == 0) {
+            StaticFiles.mountsSnapshot = null;
+            return;
+        }
+        int n = StaticFiles.mounts.Count;
+        StaticMount[] snap = new StaticMount[n];
+        for (int i = 0; i < n; i = i + 1) {
+            StaticMount m = StaticFiles.mounts[i];
+            snap[i] = new StaticMount(m.Prefix(), m.Root(), m.MaxAge());
+        }
+        StaticFiles.mountsSnapshot = snap;
+    }
+
     // 注册或覆盖扩展名对应的 Content-Type（ext 可带或不带前导点；拒绝含 CR/LF/控制字符的值防头注入）。
     public static void RegisterMime(string ext, string contentType) {
         if (ext == null || contentType == null) { return; }
@@ -57,6 +74,11 @@ public class StaticFiles {
             } else {
                 m.Add(key, contentType);
             }
+            Dict<string, string> snap = new Dict<string, string>();
+            foreach (string k in m.Keys) {
+                snap.Add(k, m[k]);
+            }
+            StaticFiles.mimeSnapshot = snap;
             StaticFiles.customMimeRegistered = true;
         }
     }
@@ -71,6 +93,7 @@ public class StaticFiles {
             age = StaticFiles.maxAge;
             if (StaticFiles.mounts == null) { StaticFiles.mounts = new List<StaticMount>(); }
             StaticFiles.mounts.Add(new StaticMount(urlPrefix, dir, age));
+            StaticFiles.RebuildMountsSnapshotLocked();
         }
         if (app != null) {
             app.Mount(urlPrefix, dir, age);
@@ -86,11 +109,12 @@ public class StaticFiles {
                 for (int i = 0; i < StaticFiles.mounts.Count; i = i + 1) {
                     StaticFiles.mounts[i].SetMaxAge(clamped);
                 }
+                StaticFiles.RebuildMountsSnapshotLocked();
             }
         }
     }
 
-    // 请求前置中间件：匹配静态资源直接响应，未匹配放行后续路由。
+    // 请求前置中间件：无锁读取不可变挂载快照，匹配静态资源直接响应，未匹配零分配放行后续路由。
     public static bool Serve(HttpContext ctx) {
         if (ctx == null) { return true; }
         if (ctx.Method() != "GET" && ctx.Method() != "HEAD") { return true; }
@@ -100,36 +124,26 @@ public class StaticFiles {
             if (handled) { return false; }
         }
         string reqPath = ctx.Path();
-        string matchedRel = null;
-        string matchedRoot = "";
-        string matchedPrefix = "";
-        int matchedAge = HttpLimits.DefaultTtlSeconds;
-        lock (StaticFiles.stateLock) {
-            if (StaticFiles.mounts != null && StaticFiles.mounts.Count > 0) {
-                for (int i = 0; i < StaticFiles.mounts.Count; i = i + 1) {
-                    StaticMount m = StaticFiles.mounts[i];
-                    string rel = StaticFiles.RelativeTo(reqPath, m.Prefix());
-                    if (rel != null) {
-                        matchedRel = rel;
-                        matchedRoot = m.Root();
-                        matchedPrefix = m.Prefix();
-                        matchedAge = m.MaxAge();
-                        break;
-                    }
+        StaticMount[] snap = StaticFiles.mountsSnapshot;
+        if (snap != null) {
+            for (int i = 0; i < snap.Length; i = i + 1) {
+                StaticMount m = snap[i];
+                string rel = StaticFiles.RelativeTo(reqPath, m.Prefix());
+                if (rel != null) {
+                    return StaticFiles.ServeFile(ctx, rel, m.Root(), m.Prefix(), m.MaxAge());
                 }
             }
-            if (matchedRel == null && StaticFiles.root.Length > 0) {
-                string relLegacy = StaticFiles.RelativeTo(reqPath, StaticFiles.prefix);
-                if (relLegacy != null) {
-                    matchedRel = relLegacy;
-                    matchedRoot = StaticFiles.root;
-                    matchedPrefix = StaticFiles.prefix;
-                    matchedAge = StaticFiles.maxAge;
-                }
+            return true;
+        }
+        string legacyRoot = StaticFiles.root;
+        if (legacyRoot != null && legacyRoot.Length > 0) {
+            string legacyPrefix = StaticFiles.prefix;
+            string relLegacy = StaticFiles.RelativeTo(reqPath, legacyPrefix);
+            if (relLegacy != null) {
+                return StaticFiles.ServeFile(ctx, relLegacy, legacyRoot, legacyPrefix, StaticFiles.maxAge);
             }
         }
-        if (matchedRel == null) { return true; }
-        return StaticFiles.ServeFile(ctx, matchedRel, matchedRoot, matchedPrefix, matchedAge);
+        return true;
     }
 
     // 逐段检查 rootDir 下的相对路径是否包含符号链接，阻断 symlink 逃逸。
@@ -202,13 +216,7 @@ public class StaticFiles {
     }
 
     public static void ServeStream(HttpContext ctx, string rel, Stream file) {
-        string p = "";
-        int age = HttpLimits.DefaultTtlSeconds;
-        lock (StaticFiles.stateLock) {
-            p = StaticFiles.prefix;
-            age = StaticFiles.maxAge;
-        }
-        StaticFiles.ServeStreamMount(ctx, rel, file, p, age);
+        StaticFiles.ServeStreamMount(ctx, rel, file, StaticFiles.prefix, StaticFiles.maxAge);
     }
 
     public static void ServeStreamMount(HttpContext ctx, string rel, Stream file, string urlPrefix, int ageSeconds) {
@@ -249,13 +257,7 @@ public class StaticFiles {
     }
 
     public static void Answer(HttpContext ctx, string rel, byte[] data, int size) {
-        string p = "";
-        int age = HttpLimits.DefaultTtlSeconds;
-        lock (StaticFiles.stateLock) {
-            p = StaticFiles.prefix;
-            age = StaticFiles.maxAge;
-        }
-        StaticFiles.AnswerMount(ctx, p, age, rel, data, size);
+        StaticFiles.AnswerMount(ctx, StaticFiles.prefix, StaticFiles.maxAge, rel, data, size);
     }
 
     private static string defaultCacheControl = "public, max-age=" + Convert.ToString(HttpLimits.DefaultTtlSeconds);
@@ -270,9 +272,7 @@ public class StaticFiles {
     }
 
     public static string Relative(string path) {
-        string p = "";
-        lock (StaticFiles.stateLock) { p = StaticFiles.prefix; }
-        return StaticFiles.RelativeTo(path, p);
+        return StaticFiles.RelativeTo(path, StaticFiles.prefix);
     }
 
     public static string RelativeTo(string path, string urlPrefix) {
@@ -426,9 +426,10 @@ public class StaticFiles {
         }
         string ext = StaticFiles.Extension(rel);
         if (ext.Length == 0) { return "application/octet-stream"; }
-        lock (StaticFiles.stateLock) {
+        Dict<string, string> snap = StaticFiles.mimeSnapshot;
+        if (snap != null) {
             string mime = "";
-            if (StaticFiles.EnsureMimesLocked().TryGetValue(ext, out mime)) { return mime; }
+            if (snap.TryGetValue(ext, out mime)) { return mime; }
         }
         return "application/octet-stream";
     }
