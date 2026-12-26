@@ -128,8 +128,8 @@ public partial class HttpContext : IDisposable {
 
     // 长连接复用上下文：原地重置所有请求级字段与集合（保留底层连接与已分配 Map/List 容器）。
     public void ResetForRequest(HttpRequest req, string remoteIp) {
-        this.CleanupUpload();
-        this.ReleaseResponseBuf();
+        if (this.uploadPath.Length > 0) { this.CleanupUpload(); }
+        if (this.responseSb != null || this.responseBuf != null) { this.ReleaseResponseBuf(); }
         this.Trace = null;
         this.request = req;
         this.method = req.method;

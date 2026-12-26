@@ -140,8 +140,8 @@ public partial class WebApp {
             resp = r;
             return true;
         } finally {
-            ctx.CleanupUpload();
-            ctx.ReleaseResponseBuf();
+            if (ctx.UploadPath().Length > 0) { ctx.CleanupUpload(); }
+            if (ctx.responseSb != null || ctx.responseBuf != null) { ctx.ReleaseResponseBuf(); }
         }
     }
 

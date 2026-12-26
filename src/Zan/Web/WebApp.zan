@@ -91,7 +91,7 @@ public partial class WebApp : IDisposable {
     private int globalLimit;
     private int maxInFlight;
     private AtomicInt activeInFlight;
-    private AtomicInt[] totalRequestsShards;
+    private WebStatShard[] totalRequestsShards;
     private AtomicInt activeConnections;
     private bool reusePort;
 
@@ -144,9 +144,9 @@ public partial class WebApp : IDisposable {
         this.globalLimit = 0;
         this.maxInFlight = 0;
         this.activeInFlight = null;
-        this.totalRequestsShards = new AtomicInt[16];
+        this.totalRequestsShards = new WebStatShard[16];
         for (int i = 0; i < 16; i = i + 1) {
-            this.totalRequestsShards[i] = new AtomicInt(0);
+            this.totalRequestsShards[i] = new WebStatShard();
         }
         this.activeConnections = new AtomicInt(0);
         this.reusePort = false;
@@ -705,4 +705,37 @@ public partial class WebApp : IDisposable {
 
     public string MetricsJson() { return this.Metrics().SnapshotJson(); }
     public string MetricsSeriesJson(int seconds) { return this.Metrics().SeriesJson(seconds); }
+}
+
+// 128B 缓存行隔离单调统计分片（消除多核计数伪共享）。
+[ThreadSafe]
+internal class WebStatShard {
+    private long value;
+    private long pad0;
+    private long pad1;
+    private long pad2;
+    private long pad3;
+    private long pad4;
+    private long pad5;
+    private long pad6;
+    private long pad7;
+    private long pad8;
+    private long pad9;
+    private long pad10;
+    private long pad11;
+    private long pad12;
+    private long pad13;
+    private long pad14;
+
+    public WebStatShard() {
+        Atomic.Store(ref this.value, 0L, MemoryOrder.Relaxed);
+    }
+
+    public long Increment() {
+        return Atomic.FetchAdd(ref this.value, 1L, MemoryOrder.Relaxed) + 1L;
+    }
+
+    public long Load() {
+        return Atomic.Load(ref this.value, MemoryOrder.Relaxed);
+    }
 }

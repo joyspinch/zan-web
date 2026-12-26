@@ -364,7 +364,9 @@ public partial class HttpContext {
             sb.Append(HttpContext.HeaderSafe(ct));
         }
         if (!statusBodyless) {
-            int blen = this.BodyLength();
+            int blen = this.bodyBytes != null
+                ? (this.bodyBytesLen > 0 ? this.bodyBytesLen : 0)
+                : (this.body != null ? this.body.Length : 0);
             if (blen == 0) {
                 sb.Append("\r\nContent-Length: 0");
             } else {
