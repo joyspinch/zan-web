@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Threading;
 using Zan.Json;
 
 namespace Zan.Web;
@@ -27,11 +28,7 @@ public class RequestProfiler {
     }
 
     internal RequestTrace Start(string protocol, long startUs, RequestDiagnosticsHandler diagnostics = null) {
-        long id = 0;
-        lock (this.records) {
-            this.sequence = this.sequence + 1;
-            id = this.sequence;
-        }
+        long id = Atomic.FetchAdd(ref this.sequence, 1L, MemoryOrder.Relaxed) + 1L;
         return new RequestTrace(this, diagnostics, id, protocol, startUs);
     }
 

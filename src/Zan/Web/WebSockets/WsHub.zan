@@ -8,9 +8,13 @@ namespace Zan.Web;
 public class WsHub {
     private static object defaultLock = new object();
     private static WsHub defaultHub;
-    private Dictionary<string, List<WsSession>> userMap;
-    private Dictionary<string, List<WsSession>> groupMap;
+    private Dictionary<string, WsSessionBucket> userMap;
+    private Dictionary<string, WsSessionBucket> groupMap;
     private List<WsSession> allSessions;
+    // 懒缓存不可变广播快照：成员变更时置空（Register/Unregister 保持 O(1)），
+    // 连续广播/推送时在锁内 O(1) 零分配零拷贝取出快照，锁外投递。
+    private WsSession[]? allSnapshot;
+    private long onlineCount;
     // 反向索引：session -> allSessions 下标 / 归属 uid 集合 / 归属 group 集合，
     // 使 Register/Unregister 降至 O(1) / O(groups(session))，彻底消除 O(U+G+S) 全表扫。
     private Dictionary<WsSession, int> sessionIndex;
@@ -20,9 +24,11 @@ public class WsHub {
     private long lastSendTask;
 
     public WsHub() {
-        this.userMap = new Dictionary<string, List<WsSession>>();
-        this.groupMap = new Dictionary<string, List<WsSession>>();
+        this.userMap = new Dictionary<string, WsSessionBucket>();
+        this.groupMap = new Dictionary<string, WsSessionBucket>();
         this.allSessions = new List<WsSession>();
+        this.allSnapshot = null;
+        this.onlineCount = 0L;
         this.sessionIndex = new Dictionary<WsSession, int>();
         this.sessionUsers = new Dictionary<WsSession, HashSet<string>>();
         this.sessionGroups = new Dictionary<WsSession, HashSet<string>>();
@@ -64,12 +70,14 @@ public class WsHub {
             if (!this.sessionIndex.ContainsKey(session)) {
                 this.sessionIndex[session] = this.allSessions.Count;
                 this.allSessions.Add(session);
+                this.allSnapshot = null;
+                Atomic.Store(ref this.onlineCount, (long)this.allSessions.Count, MemoryOrder.Release);
             }
             if (uid != null && uid.Length > 0) {
-                List<WsSession> uList;
-                if (!this.userMap.TryGetValue(uid, out uList)) {
-                    uList = new List<WsSession>();
-                    this.userMap[uid] = uList;
+                WsSessionBucket uBucket;
+                if (!this.userMap.TryGetValue(uid, out uBucket)) {
+                    uBucket = new WsSessionBucket();
+                    this.userMap[uid] = uBucket;
                 }
                 HashSet<string> uNames;
                 if (!this.sessionUsers.TryGetValue(session, out uNames)) {
@@ -77,7 +85,7 @@ public class WsHub {
                     this.sessionUsers[session] = uNames;
                 }
                 if (uNames.Add(uid)) {
-                    uList.Add(session);
+                    uBucket.Add(session);
                 }
             }
         }
@@ -87,10 +95,10 @@ public class WsHub {
     public void JoinGroup(string group, WsSession session) {
         if (session == null || group == null || group.Length == 0) { return; }
         lock (this) {
-            List<WsSession> gList;
-            if (!this.groupMap.TryGetValue(group, out gList)) {
-                gList = new List<WsSession>();
-                this.groupMap[group] = gList;
+            WsSessionBucket gBucket;
+            if (!this.groupMap.TryGetValue(group, out gBucket)) {
+                gBucket = new WsSessionBucket();
+                this.groupMap[group] = gBucket;
             }
             HashSet<string> gNames;
             if (!this.sessionGroups.TryGetValue(session, out gNames)) {
@@ -98,7 +106,7 @@ public class WsHub {
                 this.sessionGroups[session] = gNames;
             }
             if (gNames.Add(group)) {
-                gList.Add(session);
+                gBucket.Add(session);
             }
         }
     }
@@ -107,10 +115,10 @@ public class WsHub {
     public void LeaveGroup(string group, WsSession session) {
         if (session == null || group == null || group.Length == 0) { return; }
         lock (this) {
-            List<WsSession> gList;
-            if (this.groupMap.TryGetValue(group, out gList)) {
-                gList.Remove(session);
-                if (gList.Count == 0) { this.groupMap.Remove(group); }
+            WsSessionBucket gBucket;
+            if (this.groupMap.TryGetValue(group, out gBucket)) {
+                bool _r = gBucket.Remove(session);
+                if (gBucket.Count() == 0) { this.groupMap.Remove(group); }
             }
             HashSet<string> gNames;
             if (this.sessionGroups.TryGetValue(session, out gNames)) {
@@ -134,14 +142,16 @@ public class WsHub {
                 }
                 this.allSessions.RemoveAt(last);
                 this.sessionIndex.Remove(session);
+                this.allSnapshot = null;
+                Atomic.Store(ref this.onlineCount, (long)this.allSessions.Count, MemoryOrder.Release);
             }
             HashSet<string> uNames;
             if (this.sessionUsers.TryGetValue(session, out uNames)) {
                 foreach (string uid in uNames) {
-                    List<WsSession> uList;
-                    if (this.userMap.TryGetValue(uid, out uList)) {
-                        uList.Remove(session);
-                        if (uList.Count == 0) { this.userMap.Remove(uid); }
+                    WsSessionBucket uBucket;
+                    if (this.userMap.TryGetValue(uid, out uBucket)) {
+                        bool _r = uBucket.Remove(session);
+                        if (uBucket.Count() == 0) { this.userMap.Remove(uid); }
                     }
                 }
                 this.sessionUsers.Remove(session);
@@ -149,10 +159,10 @@ public class WsHub {
             HashSet<string> gNames;
             if (this.sessionGroups.TryGetValue(session, out gNames)) {
                 foreach (string grp in gNames) {
-                    List<WsSession> gList;
-                    if (this.groupMap.TryGetValue(grp, out gList)) {
-                        gList.Remove(session);
-                        if (gList.Count == 0) { this.groupMap.Remove(grp); }
+                    WsSessionBucket gBucket;
+                    if (this.groupMap.TryGetValue(grp, out gBucket)) {
+                        bool _r = gBucket.Remove(session);
+                        if (gBucket.Count() == 0) { this.groupMap.Remove(grp); }
                     }
                 }
                 this.sessionGroups.Remove(session);
@@ -213,18 +223,15 @@ public class WsHub {
 
     private void DeliverUserLocal(string uid, string message) {
         if (uid == null || uid.Length == 0 || message == null) { return; }
-        List<WsSession> targets = null;
+        WsSession[]? targets = null;
         lock (this) {
-            List<WsSession> src;
-            if (this.userMap.TryGetValue(uid, out src)) {
-                targets = new List<WsSession>();
-                for (int i = 0; i < src.Count; i = i + 1) {
-                    targets.Add(src[i]);
-                }
+            WsSessionBucket bucket;
+            if (this.userMap.TryGetValue(uid, out bucket)) {
+                targets = bucket.Snapshot();
             }
         }
         if (targets != null) {
-            for (int i = 0; i < targets.Count; i = i + 1) {
+            for (int i = 0; i < targets.Length; i = i + 1) {
                 WsSession s = targets[i];
                 if (s == null) { continue; }
                 if (!s.Open()) { this.Unregister(s); continue; }
@@ -235,18 +242,15 @@ public class WsHub {
 
     private void DeliverGroupLocal(string group, string message) {
         if (group == null || group.Length == 0 || message == null) { return; }
-        List<WsSession> targets = null;
+        WsSession[]? targets = null;
         lock (this) {
-            List<WsSession> src;
-            if (this.groupMap.TryGetValue(group, out src)) {
-                targets = new List<WsSession>();
-                for (int i = 0; i < src.Count; i = i + 1) {
-                    targets.Add(src[i]);
-                }
+            WsSessionBucket bucket;
+            if (this.groupMap.TryGetValue(group, out bucket)) {
+                targets = bucket.Snapshot();
             }
         }
         if (targets != null) {
-            for (int i = 0; i < targets.Count; i = i + 1) {
+            for (int i = 0; i < targets.Length; i = i + 1) {
                 WsSession s = targets[i];
                 if (s == null) { continue; }
                 if (!s.Open()) { this.Unregister(s); continue; }
@@ -257,29 +261,41 @@ public class WsHub {
 
     private void DeliverAllLocal(string message) {
         if (message == null) { return; }
-        List<WsSession> targets = new List<WsSession>();
+        WsSession[]? targets = null;
         lock (this) {
-            for (int i = 0; i < this.allSessions.Count; i = i + 1) {
-                targets.Add(this.allSessions[i]);
+            if (this.allSessions.Count > 0) {
+                WsSession[]? snap = this.allSnapshot;
+                if (snap == null) {
+                    int n = this.allSessions.Count;
+                    snap = new WsSession[n];
+                    for (int i = 0; i < n; i = i + 1) {
+                        snap[i] = this.allSessions[i];
+                    }
+                    this.allSnapshot = snap;
+                }
+                targets = snap;
             }
         }
-        for (int i = 0; i < targets.Count; i = i + 1) {
-            WsSession s = targets[i];
-            if (s == null) { continue; }
-            if (!s.Open()) { this.Unregister(s); continue; }
-            this.lastSendTask = Task.Spawn(s.SendText(message));
+        if (targets != null) {
+            for (int i = 0; i < targets.Length; i = i + 1) {
+                WsSession s = targets[i];
+                if (s == null) { continue; }
+                if (!s.Open()) { this.Unregister(s); continue; }
+                this.lastSendTask = Task.Spawn(s.SendText(message));
+            }
         }
     }
 
+    // 无锁原子读取当前在线会话数。
     public int OnlineCount() {
-        lock (this) {
-            return this.allSessions.Count;
-        }
+        return (int)Atomic.Load(ref this.onlineCount, MemoryOrder.Acquire);
     }
 
     public void Clear() {
         lock (this) {
             this.allSessions.Clear();
+            this.allSnapshot = null;
+            Atomic.Store(ref this.onlineCount, 0L, MemoryOrder.Release);
             this.sessionIndex.Clear();
             this.sessionUsers.Clear();
             this.sessionGroups.Clear();
@@ -287,5 +303,53 @@ public class WsHub {
             this.groupMap.Clear();
             this.backplane = null;
         }
+    }
+}
+
+// 用户/分组会话桶：写时维护列表并失效快照，读时懒建并复用不可变 WsSession[] 快照，
+// 彻底消除每次定向/分组推送时的 List 分配与 O(N) 拷贝循环。
+internal class WsSessionBucket {
+    private List<WsSession> list;
+    private WsSession[]? snap;
+
+    public WsSessionBucket() {
+        this.list = new List<WsSession>();
+        this.snap = null;
+    }
+
+    public int Count() {
+        return this.list.Count;
+    }
+
+    public void Add(WsSession s) {
+        this.list.Add(s);
+        this.snap = null;
+    }
+
+    public bool Remove(WsSession s) {
+        int n = this.list.Count;
+        for (int i = 0; i < n; i = i + 1) {
+            if (this.list[i] == s) {
+                int last = n - 1;
+                if (i != last) { this.list[i] = this.list[last]; }
+                this.list.RemoveAt(last);
+                this.snap = null;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public WsSession[]? Snapshot() {
+        WsSession[]? arr = this.snap;
+        if (arr != null) { return arr; }
+        int n = this.list.Count;
+        if (n == 0) { return null; }
+        arr = new WsSession[n];
+        for (int i = 0; i < n; i = i + 1) {
+            arr[i] = this.list[i];
+        }
+        this.snap = arr;
+        return arr;
     }
 }
