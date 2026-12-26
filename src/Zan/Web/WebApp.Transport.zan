@@ -110,7 +110,7 @@ public partial class WebApp {
                 ctx.SetClientIp(this.forwardedResolveFn(ctx));
             }
             if (trace != null) { trace.AttachTo(ctx); }
-            else { ctx.Trace = null; ctx.Trace = null; }
+            else { ctx.Trace = null; }
             ctx.SetApp(this);
             ctx.MarkTransportSecure();
             Route route = this.MatchRequest(ctx);
@@ -283,7 +283,7 @@ public partial class WebApp {
                     ctx.ResetForRequest(request, remoteIp);
                 }
                 if (trace != null) { trace.AttachTo(ctx); }
-                else { ctx.Trace = null; ctx.Trace = null; }
+                else { ctx.Trace = null; }
                 if (this.forwardedEnabledFn != null && this.forwardedEnabledFn()) {
                     ctx.SetClientIp(this.forwardedResolveFn(ctx));
                 }
@@ -481,117 +481,6 @@ public partial class WebApp {
         }
     }
 
-    private async bool ServeHttp1Request(HttpFramer framer, Http1Writer writer, HttpRequest request,
-                                         HttpContext ctx, RequestTrace trace, HttpDeadlineToken watch) {
-        bool keepAlive = request.keepAlive;
-        string outcome = "aborted";
-        try {
-            Route route = this.MatchRequest(ctx);
-            bool admitted;
-            if (!this.TryPrepareRequestSync(ctx, route, out admitted)) {
-                admitted = await this.PrepareRequest(ctx, route);
-            }
-            if (!admitted) {
-                Worker.BumpStat();
-                ctx.BuildResponseDirect(false);
-                bool _gateIgn;
-                bool _syncIgn;
-                if (!this.TryDispatchSync(ctx, route, false, false, true, out _gateIgn, out _syncIgn)) {
-                    await this.Dispatch(ctx, route, false, false, true, _syncIgn);
-                }
-                outcome = "rejected";
-                StringView rejWire = ctx.ResponseWireView();
-                if (rejWire.length > 0) {
-                    int sent = await this.SendWireProfiled(writer, ctx, rejWire, 0, -1);
-                    if (sent == rejWire.length) { Worker.BumpSent(); }
-                    else { outcome = "send_failed"; }
-                }
-                return false;
-            }
-
-            bool gatePassed = false;
-            bool okBody;
-            if (route != null && route.StreamUpload() && request.contentLength > 0
-                && Route.defaultUploadStream != null) {
-                bool gateOk = this.CanGateSync(ctx, route)
-                    ? this.DispatchGateSync(ctx, route, false)
-                    : await this.DispatchGate(ctx, route, false);
-                if (!gateOk) {
-                    await this.Dispatch(ctx, route, false, true, true);
-                    outcome = "rejected";
-                    if (!ctx.MetricsExcluded()) {
-                        StringView deniedWire = ctx.ResponseWireView();
-                        if (deniedWire.length > 0) {
-                            int denied = await this.SendWireProfiled(writer, ctx, deniedWire, 0, -1);
-                            if (denied != deniedWire.length) { outcome = "send_failed"; }
-                        }
-                    }
-                    return false;
-                }
-                gatePassed = true;
-                okBody = await Route.defaultUploadStream(this, framer, writer, request, ctx, trace, watch);
-                if (!okBody) { outcome = "rejected"; return false; }
-            } else {
-                int bodyErrStatus;
-                okBody = await this.ReceiveBufferedBody(framer, writer, request, ctx, trace, out bodyErrStatus);
-                if (!okBody) {
-                    outcome = bodyErrStatus > 0 ? "rejected" : "send_failed";
-                    return false;
-                }
-            }
-
-            Worker.BumpStat();
-            bool gateAlreadyPassed;
-            bool syncHandlerTried;
-            if (!this.TryDispatchSync(ctx, route, keepAlive, gatePassed, false, out gateAlreadyPassed, out syncHandlerTried)) {
-                await this.Dispatch(ctx, route, keepAlive, gateAlreadyPassed, false, syncHandlerTried);
-            }
-            if (ctx.MetricsExcluded()) { outcome = "stream_handled"; return false; }
-
-            StringView wire = ctx.ResponseWireView();
-            if (wire.length > 0) {
-                int sent;
-                if (trace == null) {
-                    if (!writer.TrySendViewSync(wire, out sent)) {
-                        int rem = await writer.SendViewAsync(wire.Slice(sent, wire.length - sent));
-                        sent = sent + rem;
-                    }
-                } else {
-                    int sendStage = trace.Begin("send");
-                    if (writer.TrySendViewSync(wire, out sent)) {
-                        if (sent != wire.length) { trace.Fail(sendStage, "short_send"); }
-                        trace.End(sendStage);
-                    } else {
-                        sent = await this.SendWireProfiled(writer, ctx, wire, sent, sendStage);
-                    }
-                }
-                if (sent != wire.length) { outcome = "send_failed"; return false; }
-            }
-            outcome = "sent";
-            Worker.BumpSent();
-            return keepAlive;
-        } catch (Exception failure) {
-            outcome = "pipeline_exception";
-            if (trace != null) { trace.FailOpen(WebApp.RequestFailureCode(failure)); }
-            throw;
-        } finally {
-            int cleanupStage = trace != null ? trace.Begin("cleanup") : -1;
-            try {
-                ctx.CleanupUpload();
-                ctx.ReleaseResponseBuf();
-            } catch (Exception failure) {
-                outcome = "cleanup_exception";
-                if (trace != null) { trace.Fail(cleanupStage, WebApp.RequestFailureCode(failure)); }
-                throw;
-            } finally {
-                if (trace != null) {
-                    trace.End(cleanupStage);
-                    int status = (outcome != "pipeline_exception" || ctx.Ended()) ? ctx.GetStatus() : 0;
-                    trace.SetOutcome(status, outcome);
-                }
-            }
-        }
-    }
 
     internal static async bool ReceiveStreamUploadStatic(WebApp app, HttpFramer framer, Http1Writer writer,
                                                          HttpRequest request, HttpContext ctx, RequestTrace trace,
@@ -623,39 +512,6 @@ public partial class WebApp {
         return true;
     }
 
-    private async bool ReceiveBufferedBody(HttpFramer framer, Http1Writer writer, HttpRequest request,
-                                           HttpContext ctx, RequestTrace trace, out int errStatus) {
-        errStatus = 0;
-        int bodyStage = trace != null ? trace.Begin("receive_body") : -1;
-        int bodyStatus = 0;
-        if (!framer.TryReadBodySync(request, this.maxBodyBytes, out bodyStatus)) {
-            bodyStatus = await framer.ReadBody(request, this.maxBodyBytes);
-        }
-        if (trace != null) { trace.End(bodyStage); }
-        if (bodyStatus != 0) {
-            string reason = bodyStatus == 413 ? "body_limit" : (bodyStatus < 0 ? "incomplete_body" : "invalid_body");
-            if (trace != null) { trace.Fail(bodyStage, reason); }
-            int status = bodyStatus < 0 ? 400 : bodyStatus;
-            string statusText = status == 413 ? "Payload Too Large" : "Bad Request";
-            string message = status == 413 ? "body exceeds limit"
-                : (bodyStatus < 0 ? "incomplete body" : "malformed request body");
-            ctx.Status(status, statusText);
-            string _res = await this.SendSimpleProfiled(writer, trace, status, statusText, message);
-            errStatus = status;
-            return false;
-        }
-        framer.Consume(framer.RequestBytes());
-        if (request.bodyLength > 0) {
-            int formStage = trace != null ? trace.Begin("parse_form") : -1;
-            if (HttpContext.MediaTypeMatches(request.contentType, "multipart/form-data")) {
-                HttpContext.ParseMultipartFields(request, ctx);
-            } else {
-                HttpContext.ParseFormBody(request, ctx);
-            }
-            if (trace != null) { trace.End(formStage); }
-        }
-        return true;
-    }
 
     private async string SendSimpleProfiled(Http1Writer writer, RequestTrace trace, int status, string reason, string message) {
         string response = WebApp.SimpleResponse(status, reason, message);

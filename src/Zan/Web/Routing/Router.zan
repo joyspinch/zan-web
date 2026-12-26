@@ -204,6 +204,10 @@ public class Router {
         }
     }
 
+    internal bool HasStats() {
+        return this.routeStats != null;
+    }
+
     public void RecordHit(int idx, long us) {
         SharedTable tbl = this.routeStats;
         long[] hashes = this.statHashes;

@@ -112,8 +112,8 @@ public partial class WebApp {
             this.RecordRequestError(ctx, "HTTP " + Convert.ToString(ctx.GetStatus()));
         }
 
-        long endUs = Stopwatch.GetMicroseconds();
-        if (!ctx.MetricsExcluded()) {
+        long endUs = startUs > 0 ? Stopwatch.GetMicroseconds() : 0L;
+        if (!ctx.MetricsExcluded() && this.router.HasStats()) {
             this.router.RecordHit(rIdx, endUs - startUs);
         }
         ctx.BuildResponseDirect(keepAlive);
@@ -124,8 +124,11 @@ public partial class WebApp {
                                          long startUs, int dispatchStage, long endUs) {
         long tid = Thread.CurrentId();
         long _n = this.totalRequestsShards[(int)(((tid ^ (tid >> 4) ^ (tid >> 8)) * 2654435761L) & 15)].Increment();
+        if (startUs <= 0 && trace == null && this.metrics == null && !this.hooks.HasAfterHooks()) {
+            return;
+        }
         long dispatchEndUs = endUs > 0 ? endUs : Stopwatch.GetMicroseconds();
-        long elapsedUs = dispatchEndUs - startUs;
+        long elapsedUs = startUs > 0 ? (dispatchEndUs - startUs) : 0L;
         if (trace != null) { trace.EndAt(dispatchStage, dispatchEndUs); }
         if (this.metrics != null) {
             if (ctx.MetricsExcluded()) {
@@ -140,9 +143,11 @@ public partial class WebApp {
                 }
             }
         }
-        int afterStage = trace != null ? trace.Begin("after_hooks") : -1;
-        this.hooks.RunAfter(ctx, elapsedUs, afterStage);
-        if (trace != null) { trace.End(afterStage); }
+        if (this.hooks.HasAfterHooks()) {
+            int afterStage = trace != null ? trace.Begin("after_hooks") : -1;
+            this.hooks.RunAfter(ctx, elapsedUs, afterStage);
+            if (trace != null) { trace.End(afterStage); }
+        }
     }
 
     private LockLease AcquireRouteLock(HttpContext ctx, Route route, RequestTrace trace,
@@ -231,8 +236,9 @@ public partial class WebApp {
             return false;
         }
 
-        long startUs = Stopwatch.GetMicroseconds();
         RequestTrace trace = ctx.Trace;
+        bool needTiming = trace != null || this.metrics != null || this.router.HasStats() || this.hooks.HasAfterHooks();
+        long startUs = needTiming ? Stopwatch.GetMicroseconds() : 0L;
         int dispatchStage = trace != null ? trace.BeginAt("dispatch", startUs, true) : -1;
         int concShard = this.metrics != null ? this.metrics.EnterShard() : -1;
         long endUs = 0;
@@ -294,8 +300,9 @@ public partial class WebApp {
     private async void Dispatch(HttpContext ctx, Route route, bool keepAlive,
                                 bool gatePassed = false, bool gateRejected = false,
                                 bool skipSync = false) {
-        long startUs = Stopwatch.GetMicroseconds();
         RequestTrace trace = ctx.Trace;
+        bool needTiming = trace != null || this.metrics != null || this.router.HasStats() || this.hooks.HasAfterHooks();
+        long startUs = needTiming ? Stopwatch.GetMicroseconds() : 0L;
         int dispatchStage = trace != null ? trace.BeginAt("dispatch", startUs, true) : -1;
         int concShard = this.metrics != null ? this.metrics.EnterShard() : -1;
         long endUs = 0;
