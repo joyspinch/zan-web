@@ -476,6 +476,41 @@ public partial class HttpContext : IDisposable {
         return "";
     }
 
+    // 零分配判定请求是否携带非空指定 Cookie。
+    public bool HasCookie(string name) {
+        if (name == null || name.Length == 0 || this.request == null) { return false; }
+        string all = this.request.cookie;
+        if (all == null || all.Length == 0) {
+            all = (this.request.rawHeaders != null && this.request.rawHeaders.Length > 0)
+                ? this.request.GetHeader("Cookie")
+                : "";
+        }
+        int allLen = all.Length;
+        if (allLen == 0) { return false; }
+        int nameLen = name.Length;
+        int i = 0;
+        while (i < allLen) {
+            while (i < allLen) {
+                int c = all[i] & 255;
+                if (c != 32 && c != 9 && c != 59) { break; }
+                i = i + 1;
+            }
+            int e = i;
+            while (e < allLen && (all[e] & 255) != 59) { e = e + 1; }
+            if (e - i >= nameLen + 1 && (all[i + nameLen] & 255) == 61) {
+                bool same = true;
+                for (int k = 0; k < nameLen; k = k + 1) {
+                    if ((all[i + k] & 255) != (name[k] & 255)) { same = false; break; }
+                }
+                if (same) {
+                    return e > i + nameLen + 1;
+                }
+            }
+            i = e + 1;
+        }
+        return false;
+    }
+
     public bool IsAjax() {
         string x = this.request.GetHeader("X-Requested-With");
         return x == "XMLHttpRequest" || x == "xmlhttprequest";

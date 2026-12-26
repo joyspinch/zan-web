@@ -22,6 +22,7 @@ public class Csrf {
     public static string FormName = "_csrf";
     private static string stateLock = "Zan.Web.Csrf.stateLock";
     private static List<string> skips;
+    private static string[] skipSnapshot;
 
     // 统一配置 CSRF Cookie、请求头与表单字段名；空串保持当前值不变。
     public static void Configure(string cookieName, string headerName, string formName) {
@@ -32,14 +33,6 @@ public class Csrf {
         }
     }
 
-    private static void SnapshotNames(out string cookieName, out string headerName, out string formName) {
-        lock (Csrf.stateLock) {
-            cookieName = Csrf.CookieName;
-            headerName = Csrf.HeaderName;
-            formName = Csrf.FormName;
-        }
-    }
-
     // 登记豁免前缀：路径以其开头即不拦截。用于支付回调、
     // webhook 等自带签名校验、调用方不可能持有 cookie 的路由。
     public static void Skip(string prefix) {
@@ -47,6 +40,10 @@ public class Csrf {
         lock (Csrf.stateLock) {
             if (Csrf.skips == null) { Csrf.skips = new List<string>(); }
             Csrf.skips.Add(prefix);
+            int n = Csrf.skips.Count;
+            string[] snap = new string[n];
+            for (int i = 0; i < n; i = i + 1) { snap[i] = Csrf.skips[i]; }
+            Csrf.skipSnapshot = snap;
         }
     }
 
@@ -71,17 +68,16 @@ public class Csrf {
         return path.Length == plen || (path[plen] & 255) == 47;
     }
 
-    // 路径是否命中任一全局豁免前缀。
+    // 路径是否命中任一全局豁免前缀（无锁只读不可变快照）。
     public static bool Skipped(string path) {
         if (path == null) { return false; }
-        lock (Csrf.stateLock) {
-            if (Csrf.skips == null) { return false; }
-            int n = Csrf.skips.Count;
-            for (int i = 0; i < n; i = i + 1) {
-                if (Csrf.MatchesPrefix(path, Csrf.skips[i])) { return true; }
-            }
-            return false;
+        string[] snap = Csrf.skipSnapshot;
+        if (snap == null) { return false; }
+        int n = snap.Length;
+        for (int i = 0; i < n; i = i + 1) {
+            if (Csrf.MatchesPrefix(path, snap[i])) { return true; }
         }
+        return false;
     }
 
     // Before 钩子本体。返回 false 表示已写好 403 响应，
@@ -89,14 +85,11 @@ public class Csrf {
     // 附带、免客户端配合），double-submit token 是第二道闸。
     public static bool Guard(HttpContext ctx) {
         if (ctx == null) { return false; }
-        bool safe = ctx.Method() == "GET" || ctx.Method() == "HEAD"
-            || ctx.Method() == "OPTIONS";
+        string method = ctx.Method();
+        bool safe = method == "GET" || method == "HEAD" || method == "OPTIONS";
         if (safe) {
-            string cookieName = "";
-            string unusedHeader = "";
-            string unusedForm = "";
-            Csrf.SnapshotNames(out cookieName, out unusedHeader, out unusedForm);
-            if (ctx.Cookie(cookieName).Length == 0) {
+            string cookieName = Csrf.CookieName;
+            if (!ctx.HasCookie(cookieName)) {
                 ctx.SetCookieJs(cookieName, Csrf.NewToken(), HttpLimits.DefaultCsrfTokenTtlSeconds);
             }
             return true;
@@ -113,13 +106,9 @@ public class Csrf {
             ctx.Text("cross-site request rejected");
             return false;
         }
-        string cookieName = "";
-        string headerName = "";
-        string formName = "";
-        Csrf.SnapshotNames(out cookieName, out headerName, out formName);
-        string cookie = ctx.Cookie(cookieName);
-        string sent = ctx.Header(headerName);
-        if (sent.Length == 0) { sent = ctx.Form(formName); }
+        string cookie = ctx.Cookie(Csrf.CookieName);
+        string sent = ctx.Header(Csrf.HeaderName);
+        if (sent.Length == 0) { sent = ctx.Form(Csrf.FormName); }
         if (cookie.Length == 0 || sent.Length == 0
             || !Csrf.ConstantTimeEquals(cookie, sent)) {
             ctx.Status(403, "Forbidden");
