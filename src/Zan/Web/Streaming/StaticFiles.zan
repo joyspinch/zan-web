@@ -134,22 +134,27 @@ public class StaticFiles {
 
     // 逐段检查 rootDir 下的相对路径是否包含符号链接，阻断 symlink 逃逸。
     private static bool HasSymlinkSegment(string rootDir, string rel) {
-        StringBuilder cur = new StringBuilder();
-        cur.Append(Directory.ReadPath(rootDir));
-        int start = 0;
-        int n = rel.Length;
-        while (start < n) {
-            int slash = rel.IndexOf("/", start);
-            int segLen = slash < 0 ? (n - start) : (slash - start);
-            if (segLen > 0) {
-                cur.Append("/");
-                cur.Append(rel.Substring(start, segLen));
-                if (Directory.IsSymlink(cur.ToString())) { return true; }
+        StringBuilder cur = Zan.Net.Http.HttpBufferPool.Rent();
+        try {
+            cur.Append(Directory.ReadPath(rootDir));
+            int start = 0;
+            int n = rel.Length;
+            nint relPtr = n > 0 ? (nint)rel : (nint)0;
+            while (start < n) {
+                int slash = Buffer.IndexOf(rel, start, n - start, 47);
+                int segLen = slash < 0 ? (n - start) : (slash - start);
+                if (segLen > 0) {
+                    cur.Append("/");
+                    cur.Append(new StringView(relPtr + (nint)start, segLen));
+                    if (Directory.IsSymlink(cur.ToString())) { return true; }
+                }
+                if (slash < 0) { break; }
+                start = slash + 1;
             }
-            if (slash < 0) { break; }
-            start = slash + 1;
+            return false;
+        } finally {
+            Zan.Net.Http.HttpBufferPool.Return(cur);
         }
-        return false;
     }
 
     public static bool ServeFile(HttpContext ctx, string rel, string rootDir, string urlPrefix, int ageSeconds) {
@@ -253,10 +258,14 @@ public class StaticFiles {
         StaticFiles.AnswerMount(ctx, p, age, rel, data, size);
     }
 
+    private static string defaultCacheControl = "public, max-age=" + Convert.ToString(HttpLimits.DefaultTtlSeconds);
+
     public static void AnswerMount(HttpContext ctx, string urlPrefix, int ageSeconds, string rel, byte[] data, int size) {
         ctx.SetRoutePattern(urlPrefix + "/" + rel);
-        ctx.SetHeader("Cache-Control", "public, max-age="
-            + Convert.ToString(ageSeconds));
+        string cc = ageSeconds == HttpLimits.DefaultTtlSeconds
+            ? StaticFiles.defaultCacheControl
+            : (ageSeconds == 0 ? "public, max-age=0" : ("public, max-age=" + Convert.ToString(ageSeconds)));
+        ctx.SetHeader("Cache-Control", cc);
         ctx.Binary(StaticFiles.ContentType(rel), data, size);
     }
 

@@ -2,6 +2,7 @@ using Zan.Net.Http;
 using Zan.Net.Sockets;
 using Zan.Net.Tls;
 using System;
+using System.Text;
 
 namespace Zan.Web;
 
@@ -146,7 +147,7 @@ public partial class HttpContext {
         System.Threading.AsyncLock wl = this.EnsureStreamWriteLock();
         bool locked = false;
         try {
-            await wl.Enter();
+            if (!wl.TryEnter()) { await wl.Enter(); }
             locked = true;
         } catch (Exception _ex) {
             locked = false;
@@ -159,6 +160,37 @@ public partial class HttpContext {
                     sent = await HttpSseStreamer.SendAllTls(this.tlsStream, data);
                 } else {
                     sent = await HttpSseStreamer.SendAllTcp(this.conn, data);
+                }
+            }
+        } finally {
+            wl.Exit();
+        }
+        return sent;
+    }
+
+    internal async bool SendAllSbAsync(StringBuilder sb) {
+        if (this.streamClosed || sb == null || (this.conn == null && this.tlsStream == null)) {
+            return false;
+        }
+        System.Threading.AsyncLock wl = this.EnsureStreamWriteLock();
+        bool locked = false;
+        try {
+            if (!wl.TryEnter()) { await wl.Enter(); }
+            locked = true;
+        } catch (Exception _ex) {
+            locked = false;
+        }
+        if (!locked) { return false; }
+        bool sent = false;
+        try {
+            if (!this.streamClosed) {
+                bool syncOk = false;
+                int syncSent = 0;
+                int tlsEnc = 0;
+                if (HttpSseStreamer.TrySendSbSync(this.conn, this.tlsStream, sb, out syncOk, out syncSent, out tlsEnc)) {
+                    sent = syncOk;
+                } else {
+                    sent = await HttpSseStreamer.FinishSendSbAsync(this.conn, this.tlsStream, sb, syncSent, tlsEnc);
                 }
             }
         } finally {

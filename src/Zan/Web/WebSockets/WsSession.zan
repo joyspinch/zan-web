@@ -73,7 +73,7 @@ public class WsSession : IDisposable {
         if (!this.open || wl == null) { return false; }
         bool locked = false;
         try {
-            await wl.Enter();
+            if (!wl.TryEnter()) { await wl.Enter(); }
             locked = true;
         } catch (Exception _ex) {
             locked = false;
@@ -145,11 +145,8 @@ public class WsSession : IDisposable {
                 return null;
             }
             if (frame.opcode == WsOpcode.Ping) {
-                WsFrame pong = WsFrame.RawFrame(
-                    WsOpcode.Pong, frame.payload, frame.payloadLen);
-                byte[] encoded = pong.Encode();
-                bool pongOk = await this.SendRawBytes(
-                    encoded, WsFrame.HeaderLen(frame.payloadLen) + frame.payloadLen);
+                bool pongOk = await this.FlushUnmaskedFrame(
+                    WsOpcode.Pong, frame.payload != null ? frame.payload : "", frame.payloadLen);
                 if (!pongOk) { return null; }
                 continue;
             }
@@ -289,8 +286,7 @@ public class WsSession : IDisposable {
 
     public async bool Ping() {
         if (!this.open || this.writer == null) { return false; }
-        byte[] encoded = WsFrame.PingFrame().Encode();
-        return await this.SendRawBytes(encoded, 2);
+        return await this.FlushUnmaskedFrame(WsOpcode.Ping, "", 0);
     }
 
     public async void Close(int code) {
