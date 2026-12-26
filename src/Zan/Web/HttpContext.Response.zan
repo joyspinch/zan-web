@@ -285,14 +285,7 @@ public partial class HttpContext {
     }
 
     public void ApiEntity<T>(string code, string msg, T data) {
-        JsonWriter writer = new JsonWriter();
-        writer.WriteStartObject();
-        writer.WriteProperty("code", code);
-        writer.WriteProperty("msg", msg);
-        writer.WritePropertyName("data");
-        writer.WriteEntity<T>(data);
-        writer.WriteEndObject();
-        this.Json(writer.ToJson());
+        this.Json(Json.Obj<string, string, T>("code", code, "msg", msg, "data", data));
     }
 
     public void Api(string code, string msg, string data) {

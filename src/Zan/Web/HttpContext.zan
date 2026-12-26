@@ -20,6 +20,7 @@ public partial class HttpContext : IDisposable {
     private string clientIp;
     private StrMap routeParams;
     private StrMap query;
+    private bool queryParsed;
     private StrMap form;
     // 已登录的主体 id（匿名时为 ""）。
     private string uid;
@@ -88,6 +89,7 @@ public partial class HttpContext : IDisposable {
         this.clientIp = "";
         this.routeParams = null;
         this.query = null;
+        this.queryParsed = (req == null || req.queryString == null || req.queryString.Length == 0);
         this.form = null;
         this.uid = "";
         this.routeAction = "";
@@ -138,6 +140,7 @@ public partial class HttpContext : IDisposable {
         this.clientIp = "";
         if (this.routeParams != null) { this.routeParams.Clear(); }
         if (this.query != null) { this.query.Clear(); }
+        this.queryParsed = (req == null || req.queryString == null || req.queryString.Length == 0);
         if (this.form != null) { this.form.Clear(); }
         this.uid = "";
         this.routeAction = "";
@@ -166,17 +169,9 @@ public partial class HttpContext : IDisposable {
         }
         this.frames = 0;
         this.framesBytes = 0;
-        if (req.queryString.Length > 0) {
-            if (this.query == null) { this.query = new StrMap(); }
-            HttpFormParser.ParsePairs(req.queryString, this.query);
-        }
     }
 
     private void ParseInitialQueryAndForm(HttpRequest req, bool deferBodyParse) {
-        if (req.queryString.Length > 0) {
-            this.query = new StrMap();
-            HttpFormParser.ParsePairs(req.queryString, this.query);
-        }
         if (deferBodyParse) { return; }
         if (req.method == "POST" || req.method == "PUT" || req.method == "PATCH") {
             if (HttpContext.MediaTypeMatches(req.contentType, "application/x-www-form-urlencoded")) {
@@ -239,7 +234,7 @@ public partial class HttpContext : IDisposable {
     public StrMap RouteParams() { return this.EnsureRouteParams(); }
     public StrMap QueryParams() { return this.EnsureQuery(); }
     public StrMap QueryMap() { return this.EnsureQuery(); }
-    public void SetQuery(StrMap q) { this.query = q; }
+    public void SetQuery(StrMap q) { this.query = q; this.queryParsed = true; }
     public StrMap FormParams() {
         if (this.form == null) { this.form = new StrMap(); }
         return this.form;
@@ -293,7 +288,17 @@ public partial class HttpContext : IDisposable {
         return this.routeParams;
     }
 
+    private void EnsureQueryParsed() {
+        if (this.queryParsed) { return; }
+        this.queryParsed = true;
+        if (this.request != null && this.request.queryString != null && this.request.queryString.Length > 0) {
+            if (this.query == null) { this.query = new StrMap(); }
+            HttpFormParser.ParsePairs(this.request.queryString, this.query);
+        }
+    }
+
     public StrMap EnsureQuery() {
+        if (!this.queryParsed) { this.EnsureQueryParsed(); }
         if (this.query == null) { this.query = new StrMap(); }
         return this.query;
     }
@@ -311,6 +316,7 @@ public partial class HttpContext : IDisposable {
         return this.routeParams.Get(name);
     }
     public string Query(string name) {
+        if (!this.queryParsed) { this.EnsureQueryParsed(); }
         if (this.query == null) { return ""; }
         return this.query.Get(name);
     }
@@ -510,6 +516,7 @@ public partial class HttpContext : IDisposable {
             string v = this.routeParams.Get(name);
             if (v.Length > 0) { return v; }
         }
+        if (!this.queryParsed) { this.EnsureQueryParsed(); }
         if (this.query != null) {
             string v = this.query.Get(name);
             if (v.Length > 0) { return v; }
@@ -545,6 +552,7 @@ public partial class HttpContext : IDisposable {
 
     public bool HasIn(string name) {
         if (this.form != null && this.form.Has(name)) { return true; }
+        if (!this.queryParsed) { this.EnsureQueryParsed(); }
         if (this.query != null && this.query.Has(name)) { return true; }
         if (this.routeParams != null && this.routeParams.Has(name)) { return true; }
         if (this.form == null && this.request != null && this.request.body != null && this.request.body.Length > 0) {
