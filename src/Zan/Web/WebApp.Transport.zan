@@ -91,6 +91,56 @@ public partial class WebApp {
         return await this.HandleHttp2Request(req, "127.0.0.1");
     }
 
+    internal bool TryHandleHttp2RequestSync(HttpRequest req, string remoteIp, HttpContext ctx, out HttpResponse resp) {
+        resp = null;
+        if (req.StreamHeadersUs != 0 && this.startTraceFn != null) { return false; }
+        try {
+            if (this.forwardedEnabledFn != null && this.forwardedEnabledFn()) {
+                ctx.SetClientIp(this.forwardedResolveFn(ctx));
+            }
+            ctx.Trace = null;
+            Route route = this.MatchRequest(ctx);
+            bool admitted;
+            if (!this.TryPrepareRequestSync(ctx, route, out admitted)) {
+                return false;
+            }
+            if (admitted && req.bodyLength > 0) {
+                if (HttpContext.MediaTypeMatches(req.contentType, "multipart/form-data")) {
+                    HttpContext.ParseMultipartFields(req, ctx);
+                } else {
+                    HttpContext.ParseFormBody(req, ctx);
+                }
+            }
+            bool gateAlreadyPassed;
+            bool syncHandlerTried;
+            if (!this.TryDispatchSync(ctx, route, true, false, !admitted, out gateAlreadyPassed, out syncHandlerTried, false)) {
+                return false;
+            }
+            Worker.BumpStat();
+            HttpResponse r = new HttpResponse();
+            r.statusCode = ctx.GetStatus();
+            r.statusText = ctx.StatusText();
+            r.contentType = ctx.ContentType();
+            if (ctx.Headers() != null) {
+                for (int i = 0; i < ctx.Headers().Count; i = i + 1) {
+                    r.headers.Add(ctx.Headers()[i]);
+                }
+            }
+            if (ctx.IsBinary()) {
+                r.bodyBytes = ctx.BodyBytes();
+                r.bodyBytesLen = ctx.BodyBytesLen();
+            } else if (ctx.ResponseBody() != null) {
+                r.body = ctx.ResponseBody();
+            }
+            Worker.BumpSent();
+            resp = r;
+            return true;
+        } finally {
+            ctx.CleanupUpload();
+            ctx.ReleaseResponseBuf();
+        }
+    }
+
     internal async HttpResponse HandleHttp2Request(HttpRequest req, string remoteIp = "127.0.0.1", HttpContext pooledCtx = null) {
         RequestTrace trace = null;
         if (req.StreamHeadersUs != 0 && this.startTraceFn != null) {
@@ -600,11 +650,25 @@ internal class Http2RequestBridge {
     private WebApp app;
     private string remoteIp;
     private List<HttpContext> ctxPool;
+    private HttpContext syncCtx;
 
     public Http2RequestBridge(WebApp app, string remoteIp) {
         this.app = app;
         this.remoteIp = remoteIp;
         this.ctxPool = new List<HttpContext>();
+    }
+
+    public bool TryHandleSync(HttpRequest req, out HttpResponse resp) {
+        HttpContext ctx = this.syncCtx;
+        if (ctx == null) {
+            ctx = new HttpContext(req, this.remoteIp, true);
+            ctx.SetApp(this.app);
+            ctx.MarkTransportSecure();
+            this.syncCtx = ctx;
+        } else {
+            ctx.ResetForRequest(req, this.remoteIp);
+        }
+        return this.app.TryHandleHttp2RequestSync(req, this.remoteIp, ctx, out resp);
     }
 
     public async HttpResponse Handle(HttpRequest req) {
@@ -638,6 +702,10 @@ internal class Http2RequestBridge {
     }
 
     public void Dispose() {
+        if (this.syncCtx != null) {
+            this.syncCtx.Dispose();
+            this.syncCtx = null;
+        }
         lock (this.ctxPool) {
             for (int i = 0; i < this.ctxPool.Count; i = i + 1) {
                 this.ctxPool[i].Dispose();
@@ -666,7 +734,7 @@ internal class TlsHttpTransport {
         Http2RequestBridge bridge = new Http2RequestBridge(this.app, this.remoteIp);
         try {
             await Http2ServerConnection.ServeTlsAsync(this.stream.SendBytesAsync, bridge.Handle,
-                framer, 65000, maxBodyBytes, timeoutMs, measure, this.stream.TrySendViewSyncRaw);
+                framer, 65000, maxBodyBytes, timeoutMs, measure, this.stream.TrySendViewSyncRaw, bridge.TryHandleSync);
         } finally {
             bridge.Dispose();
         }
