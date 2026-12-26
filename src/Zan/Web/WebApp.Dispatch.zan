@@ -97,7 +97,8 @@ public partial class WebApp {
     }
 
     private long FinalizeDispatchedRoute(HttpContext ctx, int rIdx, long startUs,
-                                         bool keepAlive, int handlerStage, bool errLogged) {
+                                         bool keepAlive, int handlerStage, bool errLogged,
+                                         bool buildWire = true) {
         RequestTrace trace = ctx.Trace;
         if (!ctx.Ended()) {
             if (trace != null) { trace.Fail(handlerStage, "no_response"); }
@@ -116,7 +117,7 @@ public partial class WebApp {
         if (!ctx.MetricsExcluded() && this.router.HasStats()) {
             this.router.RecordHit(rIdx, endUs - startUs);
         }
-        ctx.BuildResponseDirect(keepAlive);
+        if (buildWire) { ctx.BuildResponseDirect(keepAlive); }
         return endUs;
     }
 
@@ -225,7 +226,8 @@ public partial class WebApp {
     // 若处理器需要 await 或门控需异步解析则安全回退返回 false（且绝不重复执行 Before 钩子或 syncHandler）。
     private bool TryDispatchSync(HttpContext ctx, Route route, bool keepAlive,
                                  bool gatePassed, bool gateRejected,
-                                 out bool gateAlreadyPassed, out bool syncHandlerTried) {
+                                 out bool gateAlreadyPassed, out bool syncHandlerTried,
+                                 bool buildWire = true) {
         gateAlreadyPassed = gatePassed;
         syncHandlerTried = false;
         if (!gateRejected && !gatePassed && !this.CanGateSync(ctx, route)) {
@@ -281,7 +283,7 @@ public partial class WebApp {
                             }
                         }
                         if (!needAsyncFallback) {
-                            endUs = this.FinalizeDispatchedRoute(ctx, rIdx, startUs, keepAlive, handlerStage, errLogged);
+                            endUs = this.FinalizeDispatchedRoute(ctx, rIdx, startUs, keepAlive, handlerStage, errLogged, buildWire);
                         }
                     }
                 }
@@ -299,7 +301,7 @@ public partial class WebApp {
 
     private async void Dispatch(HttpContext ctx, Route route, bool keepAlive,
                                 bool gatePassed = false, bool gateRejected = false,
-                                bool skipSync = false) {
+                                bool skipSync = false, bool buildWire = true) {
         RequestTrace trace = ctx.Trace;
         bool needTiming = trace != null || this.metrics != null || this.router.HasStats() || this.hooks.HasAfterHooks();
         long startUs = needTiming ? Stopwatch.GetMicroseconds() : 0L;
@@ -342,7 +344,7 @@ public partial class WebApp {
                                 Route.defaultLockRelease(this, lockLease);
                             }
                         }
-                        endUs = this.FinalizeDispatchedRoute(ctx, rIdx, startUs, keepAlive, handlerStage, errLogged);
+                        endUs = this.FinalizeDispatchedRoute(ctx, rIdx, startUs, keepAlive, handlerStage, errLogged, buildWire);
                     }
                 }
             }

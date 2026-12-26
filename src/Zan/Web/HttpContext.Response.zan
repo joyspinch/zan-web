@@ -9,8 +9,14 @@ namespace Zan.Web;
 public partial class HttpContext {
     public void ReleaseResponseBuf() {
         if (this.responseSb != null) {
-            HttpBufferPool.Return(this.responseSb);
+            StringBuilder sb = this.responseSb;
             this.responseSb = null;
+            if (sb.Length <= 131072 && this.connResponseSb == null) {
+                sb.Clear();
+                this.connResponseSb = sb;
+            } else {
+                HttpBufferPool.Return(sb);
+            }
         }
         if (this.responseBuf != null) {
             HttpBufferPool.ReturnBytes(this.responseBuf);
@@ -334,7 +340,13 @@ public partial class HttpContext {
         bool statusBodyless = this.StatusForbidsBody();
         bool omitBody = this.method == "HEAD" || statusBodyless;
         bool forbidFraming = statusBodyless && this.status != 304;
-        StringBuilder sb = HttpBufferPool.Rent();
+        StringBuilder sb = this.connResponseSb;
+        if (sb != null) {
+            this.connResponseSb = null;
+            sb.Clear();
+        } else {
+            sb = HttpBufferPool.Rent();
+        }
         if (this.status == 200 && this.statusText == "OK") {
             sb.Append("HTTP/1.1 200 OK\r\nContent-Type: ");
         } else {
@@ -360,27 +372,30 @@ public partial class HttpContext {
                 sb.Append(blen);
             }
         }
-        if (keepAlive) { sb.Append("\r\nConnection: keep-alive"); }
-        else { sb.Append("\r\nConnection: close"); }
-        sb.Append("\r\nServer: Zan/1.0");
-        int hn = 0;
-        if (this.headers != null) { hn = this.headers.Count; }
-        for (int i = 0; i < hn; i = i + 1) {
-            string header = this.headers[i];
-            int colon = header.IndexOf(":");
-            if (colon >= 0) {
-                if (HttpContext.HeaderNameIs(header, colon, "transfer-encoding")) {
-                    continue;
+        int hn = this.headers != null ? this.headers.Count : 0;
+        if (hn == 0) {
+            if (keepAlive) { sb.Append("\r\nConnection: keep-alive\r\nServer: Zan/1.0\r\n\r\n"); }
+            else { sb.Append("\r\nConnection: close\r\nServer: Zan/1.0\r\n\r\n"); }
+        } else {
+            if (keepAlive) { sb.Append("\r\nConnection: keep-alive\r\nServer: Zan/1.0"); }
+            else { sb.Append("\r\nConnection: close\r\nServer: Zan/1.0"); }
+            for (int i = 0; i < hn; i = i + 1) {
+                string header = this.headers[i];
+                int colon = header.IndexOf(":");
+                if (colon >= 0) {
+                    if (HttpContext.HeaderNameIs(header, colon, "transfer-encoding")) {
+                        continue;
+                    }
+                    if ((forbidFraming || !statusBodyless)
+                        && HttpContext.HeaderNameIs(header, colon, "content-length")) {
+                        continue;
+                    }
                 }
-                if ((forbidFraming || !statusBodyless)
-                    && HttpContext.HeaderNameIs(header, colon, "content-length")) {
-                    continue;
-                }
+                sb.Append("\r\n");
+                sb.Append(header);
             }
-            sb.Append("\r\n");
-            sb.Append(header);
+            sb.Append("\r\n\r\n");
         }
-        sb.Append("\r\n\r\n");
 
         if (this.bodyBytes != null) {
             int headLen = sb.Length;
@@ -391,7 +406,12 @@ public partial class HttpContext {
             int total = headLen + bodyLen;
             byte[] buf = HttpBufferPool.RentBytes(total);
             Buffer.CopyView(new StringView(sb.BufferPtr(), headLen), buf, 0);
-            HttpBufferPool.Return(sb);
+            if (sb.Length <= 131072 && this.connResponseSb == null) {
+                sb.Clear();
+                this.connResponseSb = sb;
+            } else {
+                HttpBufferPool.Return(sb);
+            }
             if (bodyLen > 0) {
                 Buffer.BlockCopy(this.bodyBytes, 0, buf, headLen, bodyLen);
             }

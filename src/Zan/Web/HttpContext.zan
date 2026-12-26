@@ -47,7 +47,8 @@ public partial class HttpContext : IDisposable {
     private List<string> headers;
     private bool ended;
 
-    // Worker 级序列化缓冲池持有的全响应（头+正文）缓冲，发送完毕后归还。
+    // 连接级复用全响应（头+正文）缓冲：长连接内免锁复用，连接关闭时统一归还 HttpBufferPool。
+    internal StringBuilder connResponseSb;
     internal StringBuilder responseSb;
     internal byte[] responseBuf;
     internal int responseLen;
@@ -106,6 +107,7 @@ public partial class HttpContext : IDisposable {
         this.bodyBytesLen = 0;
         this.headers = null;
         this.ended = false;
+        this.connResponseSb = null;
         this.responseSb = null;
         this.responseBuf = null;
         this.responseLen = 0;
@@ -196,6 +198,10 @@ public partial class HttpContext : IDisposable {
         }
         this.CleanupUpload();
         this.ReleaseResponseBuf();
+        if (this.connResponseSb != null) {
+            HttpBufferPool.Return(this.connResponseSb);
+            this.connResponseSb = null;
+        }
         if (this.headers != null) {
             this.headers.Clear();
             this.headers = null;
