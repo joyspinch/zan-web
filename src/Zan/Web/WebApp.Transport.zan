@@ -40,7 +40,7 @@ public partial class WebApp {
             Socket.Close(clientSock);
             return;
         }
-        HttpDeadlineToken watch = HttpDeadline.Arm(clientSock, 2000);
+        HttpDeadlineToken? watch = HttpDeadline.Arm(clientSock, 2000);
         TcpClient c = TcpClient.FromSocket(clientSock);
         try {
             int _s = await c.SendAsync(WebApp.SimpleResponse(503,
@@ -48,7 +48,7 @@ public partial class WebApp {
         } catch (Exception _ignored) {
             // best-effort: ignore non-fatal transport send/flush failure
         } finally {
-            HttpDeadline.Disarm(watch);
+            if (watch != null) { HttpDeadline.Disarm(watch); }
             c.Close();
         }
     }
