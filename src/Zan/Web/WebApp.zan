@@ -18,60 +18,60 @@ public partial class WebApp : IDisposable {
     private string host;
     private int port;
     private bool running;
-    private TcpListener listener;
+    private TcpListener? listener;
     private long lastConnTask;
     // 共享内存表：包含限流、锁和路由计数器，多工作进程间无拷贝共享。
     private Router router;
     private Hooks hooks;
-    private Sessions sessions;
-    private ISessionStorage sessionStorage;
-    private WebActionFn sessionClearFn;
-    private ForwardedHeaders forwardedHeaders;
-    private WebBoolFn forwardedEnabledFn;
-    private WebResolveIpFn forwardedResolveFn;
-    private WebPeerTrustFn forwardedTrustedFn;
-    private HealthChecks healthChecks;
-    private WebBoolFn healthEnabledFn;
-    private WebActionFn healthDrainFn;
-    private RateLimiter limiter;
-    private LockManager locks;
-    private WebRateCheckFn rateCheckFn;
-    private WebAppActionFn rateDisposeFn;
-    private WebAppActionFn lockDisposeFn;
-    private AuthFn authResolver;
-    private PermissionFn permissionResolver;
-    private ScopedPermissionFn scopedPermissionResolver;
-    private SyncPermissionFn syncPermissionResolver;
-    private ServerMetrics metrics;
-    private RequestProfiler requestProfiler;
+    private Sessions? sessions;
+    private ISessionStorage? sessionStorage;
+    private WebActionFn? sessionClearFn;
+    private ForwardedHeaders? forwardedHeaders;
+    private WebBoolFn? forwardedEnabledFn;
+    private WebResolveIpFn? forwardedResolveFn;
+    private WebPeerTrustFn? forwardedTrustedFn;
+    private HealthChecks? healthChecks;
+    private WebBoolFn? healthEnabledFn;
+    private WebActionFn? healthDrainFn;
+    private RateLimiter? limiter;
+    private LockManager? locks;
+    private WebRateCheckFn? rateCheckFn;
+    private WebAppActionFn? rateDisposeFn;
+    private WebAppActionFn? lockDisposeFn;
+    private AuthFn? authResolver;
+    private PermissionFn? permissionResolver;
+    private ScopedPermissionFn? scopedPermissionResolver;
+    private SyncPermissionFn? syncPermissionResolver;
+    private ServerMetrics? metrics;
+    private RequestProfiler? requestProfiler;
     private bool profileRequestResources;
     private bool profileRequestExecution;
     private bool profileRequestStages;
-    private RequestDiagnosticsHandler requestDiagnostics;
+    private RequestDiagnosticsHandler? requestDiagnostics;
     private int requestDiagnosticEvery;
-    private AtomicInt requestDiagnosticSequence;
-    private WebStartTraceFn startTraceFn;
-    private WebRecordHeadFailureFn recordHeadFailureFn;
-    private LlmsTxt llmsTxt;
-    private RobotsTxt robotsTxt;
-    private Sitemap sitemap;
+    private AtomicInt? requestDiagnosticSequence;
+    private WebStartTraceFn? startTraceFn;
+    private WebRecordHeadFailureFn? recordHeadFailureFn;
+    private LlmsTxt? llmsTxt;
+    private RobotsTxt? robotsTxt;
+    private Sitemap? sitemap;
     /* 应用层 GEO 内容源：内容由应用层每次请求求值，协议层只渲染。 */
-    private SitemapSource sitemapSource;
-    private RobotsSource robotsSource;
-    private LlmsSource llmsSource;
+    private SitemapSource? sitemapSource;
+    private RobotsSource? robotsSource;
+    private LlmsSource? llmsSource;
     /* 挂载幂等标记：静态对象与内容源共用挂载点，同一路径只挂一次。 */
     private bool sitemapMounted;
     private bool robotsMounted;
     private bool llmsMounted;
-    private List<StaticMount> staticMounts;
+    private List<StaticMount>? staticMounts;
     private bool staticHookInstalled;
-    private WebStaticRequestFn staticIsRequestFn;
-    private List<string> csrfSkips;
-    private List<string> wsOrigins;
-    private TlsContext tls;
-    private WebTlsAcceptFn tlsAcceptFn;
-    private WebTlsSpawnFn tlsSpawnFn;
-    private WebAppActionFn tlsFreeFn;
+    private WebStaticRequestFn? staticIsRequestFn;
+    private List<string>? csrfSkips;
+    private List<string>? wsOrigins;
+    private TlsContext? tls;
+    private WebTlsAcceptFn? tlsAcceptFn;
+    private WebTlsSpawnFn? tlsSpawnFn;
+    private WebAppActionFn? tlsFreeFn;
     private string certFile;
     private string keyFile;
 
@@ -80,22 +80,22 @@ public partial class WebApp : IDisposable {
     private int requestTimeoutMs;
     private int maxConnections;
     private string uploadDir;
-    private AtomicInt uploadSeq;
+    private AtomicInt? uploadSeq;
     private string loginPath;
     private string sessionCookie;
     private string authHeader;
     private string authScheme;
     private string apiPrefix;
-    private List<string> extraApiPrefixes;
+    private List<string>? extraApiPrefixes;
     private string[] customErrorBodies;
     private int globalLimit;
     private int maxInFlight;
-    private AtomicInt activeInFlight;
+    private AtomicInt? activeInFlight;
     private WebStatShard[] totalRequestsShards;
     private AtomicInt activeConnections;
     private bool reusePort;
 
-    private static WebApp active;
+    private static WebApp? active;
 
     private static const string ShareRate = "WEB_RATE";
     private static const string ShareLock = "WEB_LOCK";
@@ -106,6 +106,7 @@ public partial class WebApp : IDisposable {
         this.host = host;
         this.port = port;
         this.running = false;
+        this.listener = null;
         this.router = new Router();
         this.hooks = new Hooks();
         this.sessions = null;
@@ -120,12 +121,16 @@ public partial class WebApp : IDisposable {
         this.healthDrainFn = null;
         this.authResolver = null;
         this.permissionResolver = null;
+        this.scopedPermissionResolver = null;
         this.syncPermissionResolver = null;
         this.metrics = null;
         this.requestProfiler = null;
         this.profileRequestResources = false;
         this.profileRequestExecution = false;
         this.profileRequestStages = false;
+        this.requestDiagnostics = null;
+        this.requestDiagnosticEvery = 0;
+        this.requestDiagnosticSequence = null;
         this.startTraceFn = null;
         this.recordHeadFailureFn = null;
         this.maxBodyBytes = HttpLimits.DefaultMaxBodyBytes;
@@ -140,7 +145,7 @@ public partial class WebApp : IDisposable {
         this.authScheme = HttpLimits.DefaultAuthScheme;
         this.apiPrefix = HttpLimits.DefaultApiPrefix;
         this.extraApiPrefixes = null;
-        this.customErrorBodies = null;
+        this.customErrorBodies = new string[0];
         this.globalLimit = 0;
         this.maxInFlight = 0;
         this.activeInFlight = null;
@@ -155,6 +160,12 @@ public partial class WebApp : IDisposable {
         this.rateCheckFn = null;
         this.rateDisposeFn = null;
         this.lockDisposeFn = null;
+        this.llmsTxt = null;
+        this.robotsTxt = null;
+        this.sitemap = null;
+        this.sitemapSource = null;
+        this.robotsSource = null;
+        this.llmsSource = null;
         this.sitemapMounted = false;
         this.robotsMounted = false;
         this.llmsMounted = false;
@@ -177,69 +188,74 @@ public partial class WebApp : IDisposable {
     public Router Router() { return this.router; }
     public Hooks Hooks() { return this.hooks; }
     public Sessions Sessions() {
-        if (this.sessions == null) {
-            this.sessions = new Sessions();
-            this.sessionClearFn = this.sessions.Clear;
-            if (this.sessionStorage == null) { this.sessionStorage = this.sessions; }
-        }
-        return this.sessions;
+        Sessions? s = this.sessions;
+        if (s != null) { return s; }
+        Sessions created = new Sessions();
+        this.sessions = created;
+        this.sessionClearFn = created.Clear;
+        if (this.sessionStorage == null) { this.sessionStorage = created; }
+        return created;
     }
     public WebApp UseSessions() {
         Sessions _s = this.Sessions();
         if (this.sessionStorage == null) { this.sessionStorage = _s; }
         return this;
     }
-    public WebApp UseSessions(ISessionStorage storage) {
+    public WebApp UseSessions(ISessionStorage? storage) {
         if (storage != null) { this.sessionStorage = storage; }
         return this;
     }
-    public ISessionStorage SessionStorage() { return this.sessionStorage; }
+    public ISessionStorage? SessionStorage() { return this.sessionStorage; }
 
-    private void EnsureForwardedHeaders() {
-        if (this.forwardedHeaders == null) {
-            this.forwardedHeaders = new ForwardedHeaders();
-            this.forwardedEnabledFn = this.forwardedHeaders.IsEnabled;
-            this.forwardedResolveFn = this.forwardedHeaders.ResolveClientIp;
-            this.forwardedTrustedFn = this.forwardedHeaders.IsTrustedPeer;
-        }
+    private ForwardedHeaders EnsureForwardedHeaders() {
+        ForwardedHeaders? fh = this.forwardedHeaders;
+        if (fh != null) { return fh; }
+        ForwardedHeaders created = new ForwardedHeaders();
+        this.forwardedHeaders = created;
+        this.forwardedEnabledFn = created.IsEnabled;
+        this.forwardedResolveFn = created.ResolveClientIp;
+        this.forwardedTrustedFn = created.IsTrustedPeer;
+        return created;
     }
 
     // 启用反向代理标头还原（X-Forwarded-For 真实客户端 IP）。只信
     // ForwardedHeaders().AddTrustedProxy 登记的代理跳；未登记任何代理时
     // XFF 一律忽略，客户端自带的头不能换限流桶。
     public WebApp UseForwardedHeaders() {
-        this.EnsureForwardedHeaders();
-        this.forwardedHeaders.Enable();
+        this.EnsureForwardedHeaders().Enable();
         return this;
     }
     public ForwardedHeaders ForwardedHeaders() {
-        this.EnsureForwardedHeaders();
-        return this.forwardedHeaders;
+        return this.EnsureForwardedHeaders();
     }
 
     public WebApp UseHealthChecks() { return this.UseHealthChecks("/healthz", "/readyz"); }
     public WebApp UseHealthChecks(string livenessPath, string readinessPath) {
-        if (this.healthChecks == null) {
-            this.healthChecks = new HealthChecks(livenessPath, readinessPath);
-            this.healthEnabledFn = this.healthChecks.IsEnabled;
-            this.healthDrainFn = this.healthChecks.Drain;
+        HealthChecks? hc = this.healthChecks;
+        if (hc == null) {
+            hc = new HealthChecks(livenessPath, readinessPath);
+            this.healthChecks = hc;
+            this.healthEnabledFn = hc.IsEnabled;
+            this.healthDrainFn = hc.Drain;
         }
-        this.healthChecks.Enable();
-        this.router.Get(this.healthChecks.LivenessPath(), HealthChecks.HandleLiveness);
-        this.router.Get(this.healthChecks.ReadinessPath(), this.healthChecks.HandleReadiness);
+        hc.Enable();
+        this.router.Get(hc.LivenessPath(), HealthChecks.HandleLiveness);
+        this.router.Get(hc.ReadinessPath(), hc.HandleReadiness);
         return this;
     }
     public HealthChecks Health() {
-        if (this.healthChecks == null) {
-            this.healthChecks = new HealthChecks();
-            this.healthEnabledFn = this.healthChecks.IsEnabled;
-            this.healthDrainFn = this.healthChecks.Drain;
-        }
-        return this.healthChecks;
+        HealthChecks? hc = this.healthChecks;
+        if (hc != null) { return hc; }
+        HealthChecks created = new HealthChecks();
+        this.healthChecks = created;
+        this.healthEnabledFn = created.IsEnabled;
+        this.healthDrainFn = created.Drain;
+        return created;
     }
 
     public void Drain() {
-        if (this.healthDrainFn != null) { this.healthDrainFn(); }
+        WebActionFn? fn = this.healthDrainFn;
+        if (fn != null) { fn(); }
     }
 
     public WebApp UseWsBackplane(IWsBackplane backplane) {
@@ -255,10 +271,11 @@ public partial class WebApp : IDisposable {
         return this;
     }
     public ServerMetrics Metrics() {
-        if (this.metrics == null) {
-            this.metrics = ServerMetrics.Global();
-        }
-        return this.metrics;
+        ServerMetrics? m = this.metrics;
+        if (m != null) { return m; }
+        ServerMetrics created = ServerMetrics.Global();
+        this.metrics = created;
+        return created;
     }
 
     private void InitTraceEnvOptions() {
@@ -282,17 +299,17 @@ public partial class WebApp : IDisposable {
         }
     }
 
-    public WebApp UseRequestProfiler(RequestProfiler profiler) {
+    public WebApp UseRequestProfiler(RequestProfiler? profiler) {
         this.requestProfiler = profiler;
         this.SyncTraceHooks();
         return this;
     }
     // 按需开启环境变量驱动的请求剖析（ZAN_REQUEST_PROFILE_CAPACITY）；避免纯轻量 WebApp 构造时静态拉入 RequestProfiler。
     public WebApp UseEnvRequestProfiler() {
-        RequestProfiler _p = this.RequestProfile();
+        RequestProfiler? _p = this.RequestProfile();
         return this;
     }
-    public RequestProfiler RequestProfile() {
+    public RequestProfiler? RequestProfile() {
         if (this.requestProfiler == null) {
             int profileCapacity = Filter.ToInt(Environment.GetEnvironmentVariable("ZAN_REQUEST_PROFILE_CAPACITY"), 0);
             if (profileCapacity > 0) {
@@ -302,7 +319,7 @@ public partial class WebApp : IDisposable {
         return this.requestProfiler;
     }
 
-    public WebApp UseRequestDiagnostics(int every, RequestDiagnosticsHandler completed) {
+    public WebApp UseRequestDiagnostics(int every, RequestDiagnosticsHandler? completed) {
         this.requestDiagnostics = every > 0 ? completed : null;
         this.requestDiagnosticEvery = every;
         this.requestDiagnosticSequence = this.requestDiagnostics != null && every > 1
@@ -311,13 +328,13 @@ public partial class WebApp : IDisposable {
         return this;
     }
 
-    private static RequestTrace StartRequestTraceCore(WebApp app, string protocol, long startUs) {
-        RequestTrace t = app.StartRequestTrace(protocol, startUs);
+    private static RequestTrace? StartRequestTraceCore(WebApp app, string protocol, long startUs) {
+        RequestTrace? t = app.StartRequestTrace(protocol, startUs);
         return t;
     }
 
     private static void RecordHeadFailureCore(WebApp app, HttpFramer framer, Exception failure) {
-        RequestProfiler profiler = app.requestProfiler;
+        RequestProfiler? profiler = app.requestProfiler;
         if (profiler != null && framer.HeadStartUs != 0) {
             long startUs = framer.HeadStartUs;
             RequestTrace failed = profiler.Start("HTTP/1", startUs);
@@ -328,13 +345,15 @@ public partial class WebApp : IDisposable {
         }
     }
 
-    private RequestTrace StartRequestTrace(string protocol, long startUs) {
-        RequestDiagnosticsHandler report = this.requestDiagnostics;
-        if (report != null && this.requestDiagnosticSequence != null) {
-            long draw = unchecked(this.requestDiagnosticSequence.Increment() * 6364136223846793005L);
+    private RequestTrace? StartRequestTrace(string protocol, long startUs) {
+        RequestDiagnosticsHandler? report = this.requestDiagnostics;
+        AtomicInt? seq = this.requestDiagnosticSequence;
+        if (report != null && seq != null) {
+            long draw = unchecked(seq.Increment() * 6364136223846793005L);
             if (((draw >> 33) & 2147483647L) % this.requestDiagnosticEvery != 0) { report = null; }
         }
-        if (this.requestProfiler != null) { return this.requestProfiler.Start(protocol, startUs, report); }
+        RequestProfiler? rp = this.requestProfiler;
+        if (rp != null) { return rp.Start(protocol, startUs, report); }
         return report != null ? new RequestTrace(null, report, 0, protocol, startUs) : null;
     }
 
@@ -357,17 +376,22 @@ public partial class WebApp : IDisposable {
         return this;
     }
     public int GetMaxConcurrency() { return this.maxInFlight; }
-    public int ActiveInFlight() { return this.activeInFlight != null ? (int)this.activeInFlight.Load() : 0; }
+    public int ActiveInFlight() {
+        AtomicInt? aif = this.activeInFlight;
+        return aif != null ? (int)aif.Load() : 0;
+    }
     internal bool TryEnterAppConcurrency() {
-        if (this.maxInFlight <= 0 || this.activeInFlight == null) { return true; }
-        long live = this.activeInFlight.Increment();
+        AtomicInt? aif = this.activeInFlight;
+        if (this.maxInFlight <= 0 || aif == null) { return true; }
+        long live = aif.Increment();
         if (live <= (long)this.maxInFlight) { return true; }
-        long _back = this.activeInFlight.Decrement();
+        long _back = aif.Decrement();
         return false;
     }
     internal void LeaveAppConcurrency() {
-        if (this.activeInFlight != null) {
-            long _back = this.activeInFlight.Decrement();
+        AtomicInt? aif = this.activeInFlight;
+        if (aif != null) {
+            long _back = aif.Decrement();
         }
     }
     public WebApp LoginPath(string path) { this.loginPath = path; return this; }
@@ -389,17 +413,22 @@ public partial class WebApp : IDisposable {
     }
     public WebApp AddApiPrefix(string prefix) {
         if (prefix != null && prefix.Length > 0) {
-            if (this.extraApiPrefixes == null) { this.extraApiPrefixes = new List<string>(); }
-            this.extraApiPrefixes.Add(prefix);
+            List<string>? extra = this.extraApiPrefixes;
+            if (extra == null) {
+                extra = new List<string>();
+                this.extraApiPrefixes = extra;
+            }
+            extra.Add(prefix);
         }
         return this;
     }
     public bool IsApiPath(string path) {
         if (path == null || path.Length == 0) { return false; }
         if (WebApp.MatchesPrefix(path, this.apiPrefix)) { return true; }
-        if (this.extraApiPrefixes != null) {
-            for (int i = 0; i < this.extraApiPrefixes.Count; i = i + 1) {
-                if (WebApp.MatchesPrefix(path, this.extraApiPrefixes[i])) { return true; }
+        List<string>? extra = this.extraApiPrefixes;
+        if (extra != null) {
+            for (int i = 0; i < extra.Count; i = i + 1) {
+                if (WebApp.MatchesPrefix(path, extra[i])) { return true; }
             }
         }
         return false;
@@ -413,7 +442,7 @@ public partial class WebApp : IDisposable {
     }
     public WebApp Error(int status, string code, string msg) {
         if (status >= 400 && status < 520) {
-            if (this.customErrorBodies == null) { this.customErrorBodies = new string[120]; }
+            if (this.customErrorBodies.Length == 0) { this.customErrorBodies = new string[120]; }
             this.customErrorBodies[status - 400] = WebApp.BuildErrorJson(code, msg);
         }
         return this;
@@ -435,7 +464,7 @@ public partial class WebApp : IDisposable {
         return this.UseTls(this.tls);
     }
 
-    public WebApp UseTls(TlsContext ctx) {
+    public WebApp UseTls(TlsContext? ctx) {
         if (ctx != null && ctx.alpnProtocols.Count == 0) {
             ctx.alpnProtocols.Add("h2");
             ctx.alpnProtocols.Add("http/1.1");
@@ -462,14 +491,15 @@ public partial class WebApp : IDisposable {
     }
 
     private static void FreeTlsContext(WebApp app) {
-        if (app.tls != null) {
-            app.tls.Free();
+        TlsContext? t = app.tls;
+        if (t != null) {
+            t.Free();
             app.tls = null;
         }
     }
 
     public bool IsHttps() { return this.tls != null; }
-    public TlsContext Tls() { return this.tls; }
+    public TlsContext? Tls() { return this.tls; }
     public bool IsRunning() { return this.running; }
 
     // ---- 共享内存表（多工作进程无拷贝共享） ----
@@ -507,33 +537,37 @@ public partial class WebApp : IDisposable {
     }
 
     public RateLimiter Limiter() {
-        if (this.limiter == null) {
-            this.limiter = RateLimiter.Owned(1000);
-            this.rateDisposeFn = WebApp.DisposeLimiter;
-        }
-        return this.limiter;
+        RateLimiter? lim = this.limiter;
+        if (lim != null) { return lim; }
+        RateLimiter created = RateLimiter.Owned(1000);
+        this.limiter = created;
+        this.rateDisposeFn = WebApp.DisposeLimiter;
+        return created;
     }
 
     public LockManager Locks() {
-        if (this.locks == null) {
-            this.locks = LockManager.Owned();
-            this.lockDisposeFn = WebApp.DisposeLocks;
-        }
-        return this.locks;
+        LockManager? lk = this.locks;
+        if (lk != null) { return lk; }
+        LockManager created = LockManager.Owned();
+        this.locks = created;
+        this.lockDisposeFn = WebApp.DisposeLocks;
+        return created;
     }
 
     private static void DisposeLimiter(WebApp app) {
-        if (app.limiter != null) {
-            Worker.UnshareHandle(WebApp.ShareRate, app.limiter.OsHandle());
-            app.limiter.Dispose();
+        RateLimiter? lim = app.limiter;
+        if (lim != null) {
+            Worker.UnshareHandle(WebApp.ShareRate, lim.OsHandle());
+            lim.Dispose();
             app.limiter = null;
         }
     }
 
     private static void DisposeLocks(WebApp app) {
-        if (app.locks != null) {
-            Worker.UnshareHandle(WebApp.ShareLock, app.locks.OsHandle());
-            app.locks.Dispose();
+        LockManager? lk = app.locks;
+        if (lk != null) {
+            Worker.UnshareHandle(WebApp.ShareLock, lk.OsHandle());
+            lk.Dispose();
             app.locks = null;
         }
     }
@@ -541,21 +575,21 @@ public partial class WebApp : IDisposable {
     // ---- 钩子、鉴权与路由注册 ----
     public WebApp Before(HookFn fn) { this.hooks.Before(fn); return this; }
     public WebApp After(AfterFn fn) { this.hooks.After(fn); return this; }
-    public WebApp AuthResolver(AuthFn fn) { this.authResolver = fn; return this; }
-    public WebApp PermissionResolver(PermissionFn fn) {
+    public WebApp AuthResolver(AuthFn? fn) { this.authResolver = fn; return this; }
+    public WebApp PermissionResolver(PermissionFn? fn) {
         this.permissionResolver = fn;
         this.scopedPermissionResolver = null;
         return this;
     }
 
-    public WebApp ScopedPermissionResolver(ScopedPermissionFn fn) {
+    public WebApp ScopedPermissionResolver(ScopedPermissionFn? fn) {
         this.scopedPermissionResolver = fn;
         this.permissionResolver = null;
         return this;
     }
 
     // 同步共享内存权限快路径解析器：返回 true 表示缓存已命中并给出 allowed 终判（全程走 TryDispatchSync 零协程帧分配）；返回 false 回退异步回填。
-    public WebApp SyncPermissionResolver(SyncPermissionFn fn) {
+    public WebApp SyncPermissionResolver(SyncPermissionFn? fn) {
         this.syncPermissionResolver = fn;
         return this;
     }
@@ -585,7 +619,8 @@ public partial class WebApp : IDisposable {
     public static int NowSeconds() { return (int)(DateTime.GetCurrentUnixMilliseconds() / 1000L); }
 
     public bool IsTrustedProxy(string remoteIp) {
-        return this.forwardedTrustedFn != null && this.forwardedTrustedFn(remoteIp);
+        WebPeerTrustFn? fn = this.forwardedTrustedFn;
+        return fn != null && fn(remoteIp);
     }
 
     private static string Redact(string s) {
@@ -603,12 +638,14 @@ public partial class WebApp : IDisposable {
             Convert.ToString(procs), "[OK]");
         b.Info("routes", Convert.ToString(this.router.Count()));
         if (this.sessionStorage != null) {
-            b.Info("sessions", this.sessionStorage == (ISessionStorage)this.sessions ? "in-memory" : "distributed");
+            b.Info("sessions", this.sessionStorage == (ISessionStorage?)this.sessions ? "in-memory" : "distributed");
         }
-        if (this.forwardedEnabledFn != null && this.forwardedEnabledFn()) {
+        WebBoolFn? fwdEn = this.forwardedEnabledFn;
+        if (fwdEn != null && fwdEn()) {
             b.Info("proxy-headers", "on");
         }
-        if (this.healthEnabledFn != null && this.healthEnabledFn()) {
+        WebBoolFn? hlthEn = this.healthEnabledFn;
+        if (hlthEn != null && hlthEn()) {
             b.Info("health", "on");
         }
         b.Info("max body", Convert.ToString(this.maxBodyBytes / (1024 * 1024)) + "MB");
@@ -626,19 +663,21 @@ public partial class WebApp : IDisposable {
 
     public async int Start() {
         Socket.Initialize();
-        this.listener = new TcpListener(this.host, this.port);
-        if (this.reusePort) { this.listener.StartReusePort(); } else { this.listener.Start(); }
+        TcpListener lst = new TcpListener(this.host, this.port);
+        this.listener = lst;
+        if (this.reusePort) { lst.StartReusePort(); } else { lst.Start(); }
         this.running = true;
         this.Banner(1).Footer("Press Ctrl+C to stop. Start success.").Print();
         while (this.running) {
-            nint clientSock = await this.listener.AcceptAsync();
+            nint clientSock = await lst.AcceptAsync();
             if (clientSock >= 0) {
                 if (!this.TryReserveConnection()) {
                     this.lastConnTask = Task.Spawn(RejectOverCapacity(clientSock));
                     continue;
                 }
-                if (this.tlsSpawnFn != null) {
-                    this.tlsSpawnFn(this, clientSock);
+                WebTlsSpawnFn? spawnTls = this.tlsSpawnFn;
+                if (spawnTls != null) {
+                    spawnTls(this, clientSock);
                 } else {
                     this.lastConnTask = Task.Spawn(ServeReservedConnection(clientSock));
                 }
@@ -651,7 +690,8 @@ public partial class WebApp : IDisposable {
 
     public void Stop() {
         this.running = false;
-        if (this.listener != null) { this.listener.Stop(); }
+        TcpListener? lst = this.listener;
+        if (lst != null) { lst.Stop(); }
     }
 
     public void Dispose() {
@@ -661,32 +701,39 @@ public partial class WebApp : IDisposable {
         Worker.UnshareHandle(WebApp.ShareRouteTable, this.router.RouteTableOsHandle());
         this.router.CloseShared();
         if (this.hooks != null) { this.hooks.Clear(); }
-        if (this.staticMounts != null) { this.staticMounts.Clear(); }
-        if (this.csrfSkips != null) { this.csrfSkips.Clear(); }
-        if (this.wsOrigins != null) { this.wsOrigins.Clear(); }
-        if (this.sessionClearFn != null) {
-            this.sessionClearFn();
+        List<StaticMount>? sm = this.staticMounts;
+        if (sm != null) { sm.Clear(); }
+        List<string>? cs = this.csrfSkips;
+        if (cs != null) { cs.Clear(); }
+        List<string>? wo = this.wsOrigins;
+        if (wo != null) { wo.Clear(); }
+        WebActionFn? sc = this.sessionClearFn;
+        if (sc != null) {
+            sc();
             this.sessionClearFn = null;
         }
-        if (this.rateDisposeFn != null) {
-            this.rateDisposeFn(this);
+        WebAppActionFn? rd = this.rateDisposeFn;
+        if (rd != null) {
+            rd(this);
             this.rateDisposeFn = null;
         }
-        if (this.lockDisposeFn != null) {
-            this.lockDisposeFn(this);
+        WebAppActionFn? ld = this.lockDisposeFn;
+        if (ld != null) {
+            ld(this);
             this.lockDisposeFn = null;
         }
-        if (this.tlsFreeFn != null) {
-            this.tlsFreeFn(this);
+        WebAppActionFn? tf = this.tlsFreeFn;
+        if (tf != null) {
+            tf(this);
             this.tlsFreeFn = null;
         }
     }
 
     public void Activate() { active = this; }
 
-    public static WebApp Current() { return WebApp.active; }
+    public static WebApp? Current() { return WebApp.active; }
 
-    public static void SetActive(WebApp app) {
+    public static void SetActive(WebApp? app) {
         if (app != null) { app.Activate(); }
         else { active = null; }
     }

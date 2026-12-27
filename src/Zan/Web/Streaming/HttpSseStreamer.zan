@@ -36,7 +36,7 @@ internal class HttpSseStreamer {
 
     // 非 async 同步直发辅助（保持 StringView 仅驻留寄存器而不进入 async 状态机帧）。
     // 返回 true 表示同步阶段已终结（ok 表示是否成功）；返回 false 表示遇到 EAGAIN 需异步续发。
-    internal static bool TrySendSbSync(TcpClient conn, TlsStream tls, StringBuilder sb,
+    internal static bool TrySendSbSync(TcpClient? conn, TlsStream? tls, StringBuilder sb,
                                        out bool ok, out int sent, out int tlsAlreadyEnc) {
         ok = false;
         sent = 0;
@@ -63,7 +63,7 @@ internal class HttpSseStreamer {
         return false;
     }
 
-    internal static async bool FinishSendSbAsync(TcpClient conn, TlsStream tls, StringBuilder sb,
+    internal static async bool FinishSendSbAsync(TcpClient? conn, TlsStream? tls, StringBuilder sb,
                                                  int tcpSent, int tlsAlreadyEnc) {
         if (sb == null) { return false; }
         int total = sb.Length;
@@ -117,7 +117,7 @@ internal class HttpSseStreamer {
     }
 
     // 循环发送全部 TCP 字节：优先同步非阻塞直发，EAGAIN 时退回异步背压循环。
-    public static async bool SendAllTcp(TcpClient conn, string data) {
+    public static async bool SendAllTcp(TcpClient? conn, string data) {
         if (conn == null || data == null) { return false; }
         int total = data.Length;
         if (total == 0) { return true; }
@@ -138,7 +138,7 @@ internal class HttpSseStreamer {
     }
 
     // 循环发送全部 TLS 字节（零 data.ToBytes() 拷贝，优先同步直写）。
-    public static async bool SendAllTls(TlsStream stream, string data) {
+    public static async bool SendAllTls(TlsStream? stream, string data) {
         if (stream == null || data == null) { return false; }
         int total = data.Length;
         if (total == 0) { return true; }

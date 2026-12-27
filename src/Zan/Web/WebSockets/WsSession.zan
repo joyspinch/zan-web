@@ -9,8 +9,8 @@ namespace Zan.Web;
 
 // WebSocket 服务端会话实例：封装底层连接（明文 TCP 或 TLS）、帧读写与生命周期管理。
 public class WsSession : IDisposable {
-    private TcpClient client;
-    private TlsStream tls;
+    private TcpClient? client;
+    private TlsStream? tls;
     private WsReader reader;
     private WsWriter writer;
     private WsAssembler asm;
@@ -58,12 +58,14 @@ public class WsSession : IDisposable {
         if (this.writeLock != null) {
             this.writeLock.Close();
         }
-        if (this.tls != null) {
-            this.tls.Close();
+        TlsStream? ts = this.tls;
+        if (ts != null) {
+            ts.Close();
             this.tls = null;
         }
-        if (this.client != null) {
-            this.client.Dispose();
+        TcpClient? tc = this.client;
+        if (tc != null) {
+            tc.Dispose();
             this.client = null;
         }
     }
@@ -98,11 +100,11 @@ public class WsSession : IDisposable {
 
     public int LastOpcode() { return this.lastOpcode; }
 
-    public async string Recv() {
+    public async string? Recv() {
         return await this.Recv(0);
     }
 
-    public async string Recv(int timeoutMs) {
+    public async string? Recv(int timeoutMs) {
         if (this.reader == null || this.writer == null || this.asm == null) {
             this.open = false;
             return null;
@@ -225,8 +227,10 @@ public class WsSession : IDisposable {
         bool ok = false;
         try {
             this.writer.AppendUnmaskedFrame(opcode, data, len);
-            if (this.client != null) {
-                int sync = this.writer.TryFlushSync(this.client);
+            TcpClient? tc = this.client;
+            TlsStream? ts = this.tls;
+            if (tc != null) {
+                int sync = this.writer.TryFlushSync(tc);
                 if (sync >= 0) {
                     this.Touch();
                     ok = true;
@@ -235,9 +239,9 @@ public class WsSession : IDisposable {
                 } else {
                     ok = await this.FlushOutLocked();
                 }
-            } else if (this.tls != null) {
+            } else if (ts != null) {
                 int want = this.writer.len;
-                long sr = this.tls.TrySendViewSyncRaw(new StringView((nint)this.writer.buf, want));
+                long sr = ts.TrySendViewSyncRaw(new StringView((nint)this.writer.buf, want));
                 if (sr == (long)want) {
                     this.writer.len = 0;
                     this.Touch();
@@ -252,7 +256,7 @@ public class WsSession : IDisposable {
                         this.writer.len = rem;
                     }
                     if (this.writer.len == 0) {
-                        int flushed = await this.tls.SendBytesAsync(this.writer.buf, 0, 0);
+                        int flushed = await ts.SendBytesAsync(this.writer.buf, 0, 0);
                         if (flushed < 0) {
                             this.open = false;
                         } else {
@@ -295,13 +299,15 @@ public class WsSession : IDisposable {
     }
 
     private async bool FlushOutLocked() {
-        if (this.writer == null || (this.tls == null && this.client == null)) {
+        TlsStream? ts = this.tls;
+        TcpClient? tc = this.client;
+        if (this.writer == null || (ts == null && tc == null)) {
             this.open = false;
             return false;
         }
-        int n = this.tls != null
-            ? await this.writer.FlushTls(this.tls)
-            : await this.writer.Flush(this.client);
+        int n = ts != null
+            ? await this.writer.FlushTls(ts)
+            : await this.writer.Flush(tc!);
         if (n < 0) {
             this.open = false;
             return false;

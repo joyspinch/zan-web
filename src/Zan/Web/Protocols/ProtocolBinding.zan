@@ -14,12 +14,12 @@ public class ProtocolBinding {
     public int port;
     public int workerCount;
     public int maxBufferBytes;
-    public IProtocol protocol;
-    public MessageHandler onMessage;
-    public DatagramHandler onPacket;
-    public ConnectionHandler onConnect;
-    public ConnectionCloseHandler onClose;
-    private Worker attachedWorker;
+    public IProtocol? protocol;
+    public MessageHandler? onMessage;
+    public DatagramHandler? onPacket;
+    public ConnectionHandler? onConnect;
+    public ConnectionCloseHandler? onClose;
+    private Worker? attachedWorker;
 
     public ProtocolBinding(string transport, string host, int port, int workerCount, int maxBufferBytes) {
         this.transport = transport;
@@ -37,22 +37,27 @@ public class ProtocolBinding {
 
     public Worker Mount() {
         string protoName = this.transport;
-        if (this.protocol != null) {
-            string n = this.protocol.Name();
+        IProtocol? proto = this.protocol;
+        if (proto != null) {
+            string n = proto.Name();
             if (n != null && n.Length > 0) { protoName = n; }
         }
         Worker w = new Worker(this.transport == "udp" ? "udp" : "tcp", this.host, this.port);
         w.SetName(protoName + "-worker");
         w.SetCount(this.workerCount);
         this.attachedWorker = w;
+        DatagramHandler? onPkt = this.onPacket;
+        ConnectionHandler? onConn = this.onConnect;
+        MessageHandler? onMsg = this.onMessage;
+        ConnectionCloseHandler? onCls = this.onClose;
         if (this.transport == "udp") {
-            w.onPacket = this.onPacket;
-        } else if (this.protocol != null) {
+            if (onPkt != null) { w.onPacket = onPkt; }
+        } else if (proto != null) {
             w.onRawConnection = this.ServeSock;
         } else {
-            w.onConnect = this.onConnect;
-            w.onMessage = this.onMessage;
-            w.onClose = this.onClose;
+            if (onConn != null) { w.onConnect = onConn; }
+            if (onMsg != null) { w.onMessage = onMsg; }
+            if (onCls != null) { w.onClose = onCls; }
         }
         return w;
     }
@@ -61,7 +66,8 @@ public class ProtocolBinding {
     // 返回 false 表示协议非法或缓冲区超限，调用方应关闭连接。
     public bool DrainFrames(string buffer, List<string> payloads, out string remainder) {
         remainder = "";
-        if (this.protocol == null) {
+        IProtocol? proto = this.protocol;
+        if (proto == null) {
             if (buffer != null && buffer.Length > 0) { payloads.Add(buffer); }
             return true;
         }
@@ -71,7 +77,7 @@ public class ProtocolBinding {
                 remainder = "";
                 return false;
             }
-            int frameLen = this.protocol.Input(cur);
+            int frameLen = proto.Input(cur);
             if (frameLen < 0) {
                 remainder = "";
                 return false;
@@ -84,7 +90,7 @@ public class ProtocolBinding {
             }
             string rawPacket = frameLen == cur.Length ? cur : cur.Substring(0, frameLen);
             cur = frameLen == cur.Length ? "" : cur.Substring(frameLen, cur.Length - frameLen);
-            payloads.Add(this.protocol.Decode(rawPacket));
+            payloads.Add(proto.Decode(rawPacket));
         }
         remainder = cur;
         return true;
@@ -93,8 +99,9 @@ public class ProtocolBinding {
     // 在原始已接受 socket 上运行分帧连接循环（挂入 Worker.onRawConnection）。
     public async void ServeSock(nint clientSock) {
         TcpClient client = TcpClient.FromSocket(clientSock);
-        string protoName = this.protocol != null ? this.protocol.Name() : this.transport;
-        Worker owner = this.attachedWorker;
+        IProtocol? proto = this.protocol;
+        string protoName = proto != null ? proto.Name() : this.transport;
+        Worker? owner = this.attachedWorker;
         Connection conn = owner != null
             ? owner.NewConnection(clientSock)
             : new Connection((int)clientSock, clientSock, protoName);
@@ -102,8 +109,9 @@ public class ProtocolBinding {
         string buf = "";
         List<string> frames = new List<string>();
         try {
-            if (this.onConnect != null) {
-                await this.onConnect(conn);
+            ConnectionHandler? onConn = this.onConnect;
+            if (onConn != null) {
+                await onConn(conn);
             }
             while (!conn.IsClosed()) {
                 string chunk = await client.RecvReuseAsync();
@@ -118,14 +126,16 @@ public class ProtocolBinding {
                     Worker.BumpStat();
                     string payload = frames[i];
                     string reply = "";
-                    if (this.onMessage != null) {
-                        reply = await this.onMessage(conn, payload);
+                    MessageHandler? onMsg = this.onMessage;
+                    if (onMsg != null) {
+                        reply = await onMsg(conn, payload);
                         if (reply == null) { reply = ""; }
                     } else {
                         reply = payload;
                     }
                     if (reply.Length > 0) {
-                        string wire = this.protocol != null ? this.protocol.Encode(reply) : reply;
+                        IProtocol? encProto = this.protocol;
+                        string wire = encProto != null ? encProto.Encode(reply) : reply;
                         int _sent = await client.SendAsync(wire);
                         Worker.BumpSent();
                     }
@@ -135,8 +145,9 @@ public class ProtocolBinding {
             client.Close();
             conn.Close();
             if (owner != null) { owner.DropConn(); }
-            if (this.onClose != null) {
-                try { await this.onClose(conn); }
+            ConnectionCloseHandler? onCls = this.onClose;
+            if (onCls != null) {
+                try { await onCls(conn); }
                 catch { /* best-effort close callback */ }
             }
         }

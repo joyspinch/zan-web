@@ -27,7 +27,7 @@ public class RequestProfiler {
         this.unixMs = DateTime.UtcNow().ToUnixMilliseconds();
     }
 
-    internal RequestTrace Start(string protocol, long startUs, RequestDiagnosticsHandler diagnostics = null) {
+    internal RequestTrace Start(string protocol, long startUs, RequestDiagnosticsHandler? diagnostics = null) {
         long id = Atomic.FetchAdd(ref this.sequence, 1L, MemoryOrder.Relaxed) + 1L;
         return new RequestTrace(this, diagnostics, id, protocol, startUs);
     }

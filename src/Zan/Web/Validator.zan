@@ -205,37 +205,42 @@ public class Validator {
         if (blen <= 0) { return "file"; }
 
         // 单遍快路径：若全程合法且无前导/连续点号则零 byte[] 分配；遇非法字节时惰性拷贝已扫合法前缀。
-        byte[] buf = null;
-        int outLen = 0;
-        int prev = 0;
-        if ((name[baseStart] & 255) == 46) {
-            buf = new byte[blen];
-        }
-        for (int j = baseStart; j < n; j = j + 1) {
-            int c = name[j] & 255;
-            bool ok = (c >= 97 && c <= 122) || (c >= 65 && c <= 90)
-                || (c >= 48 && c <= 57) || c == 46 || c == 95 || c == 45;
-            bool keep = ok && !(c == 46 && prev == 46);
-            if (buf == null) {
-                if (keep) {
-                    prev = c;
-                    continue;
+        int firstBad = (name[baseStart] & 255) == 46 ? baseStart : -1;
+        if (firstBad < 0) {
+            int prevFast = 0;
+            for (int j = baseStart; j < n; j = j + 1) {
+                int c = name[j] & 255;
+                bool ok = (c >= 97 && c <= 122) || (c >= 65 && c <= 90)
+                    || (c >= 48 && c <= 57) || c == 46 || c == 95 || c == 45;
+                if (!ok || (c == 46 && prevFast == 46)) {
+                    firstBad = j;
+                    break;
                 }
-                buf = new byte[blen];
-                outLen = j - baseStart;
-                for (int k = 0; k < outLen; k = k + 1) {
-                    buf[k] = (byte)(name[baseStart + k] & 255);
-                }
-            } else if (keep) {
-                buf[outLen] = (byte)c;
-                outLen = outLen + 1;
-                prev = c;
+                prevFast = c;
             }
         }
         string result;
-        if (buf == null) {
+        if (firstBad < 0) {
             result = baseStart == 0 ? name : name.Substring(baseStart, blen);
         } else {
+            byte[] buf = new byte[blen];
+            int outLen = firstBad - baseStart;
+            int prev = 0;
+            for (int k = 0; k < outLen; k = k + 1) {
+                int pk = name[baseStart + k] & 255;
+                buf[k] = (byte)pk;
+                prev = pk;
+            }
+            for (int j = firstBad; j < n; j = j + 1) {
+                int c = name[j] & 255;
+                bool ok = (c >= 97 && c <= 122) || (c >= 65 && c <= 90)
+                    || (c >= 48 && c <= 57) || c == 46 || c == 95 || c == 45;
+                if (ok && !(c == 46 && prev == 46)) {
+                    buf[outLen] = (byte)c;
+                    outLen = outLen + 1;
+                    prev = c;
+                }
+            }
             int start = 0;
             while (start < outLen && buf[start] == 46) { start = start + 1; }
             if (start >= outLen) { return "file"; }

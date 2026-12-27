@@ -4,7 +4,7 @@ using System.Collections.Generic;
 namespace Zan.Web;
 
 public class RateLimiter : IDisposable {
-    private SharedTable table;
+    private SharedTable? table;
     private int windowMs;
 
     // 构造限流器；windowMs 为固定窗口宽度（毫秒），非正数回落 1000ms。
@@ -14,8 +14,9 @@ public class RateLimiter : IDisposable {
 
     public void Dispose() {
         lock (this) {
-            if (this.table != null) {
-                this.table.Close();
+            SharedTable? tbl = this.table;
+            if (tbl != null) {
+                tbl.Close();
                 this.table = null;
             }
         }
@@ -52,7 +53,7 @@ public class RateLimiter : IDisposable {
     }
 
     public long OsHandle() {
-        SharedTable tbl = this.table;
+        SharedTable? tbl = this.table;
         if (tbl == null) { return 0; }
         return tbl.OsHandle();
     }
@@ -61,14 +62,14 @@ public class RateLimiter : IDisposable {
     // （fail closed，被限流的路由不会悄悄放开）。
     public bool Allow(string key, int limit) {
         if (limit <= 0) { return true; }
-        SharedTable tbl = this.table;
+        SharedTable? tbl = this.table;
         if (tbl == null || key == null) { return false; }
         return tbl.RateAllow(key, -1, this.windowMs, limit);
     }
 
     // key 当前窗口已计的请求数；表未就绪返回 0。
     public int CountOf(string key) {
-        SharedTable tbl = this.table;
+        SharedTable? tbl = this.table;
         if (tbl == null || key == null) { return 0; }
         return (int)tbl.GetInt(key, "count");
     }

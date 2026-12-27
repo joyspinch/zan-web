@@ -19,8 +19,8 @@ public class RequestTrace {
     internal static void EnableResources() { TaskProfiler.Enable(); }
 
     // The names array guards mutation until both publication destinations are cleared.
-    private weak RequestProfiler owner;
-    private RequestDiagnosticsHandler diagnostics;
+    private weak RequestProfiler? owner;
+    private RequestDiagnosticsHandler? diagnostics;
     private long id;
     private long startUs;
     private long endUs;
@@ -45,18 +45,18 @@ public class RequestTrace {
     private long profileStageId;
     private bool readLoopCoverage;
     // Only populated in stage-resource mode. Element 0 holds the residual.
-    private long[] stageCpu;
-    private long[] stageBytes;
+    private long[] stageCpu = new long[0];
+    private long[] stageBytes = new long[0];
     private long omittedWaits;
-    private List<RequestWait> waits;
+    private List<RequestWait>? waits;
     private long omittedExecution;
-    private List<RequestExecutionSlice> execution;
+    private List<RequestExecutionSlice>? execution;
     private string[] names = new string[MaxStages];
     private long[] starts = new long[MaxStages];
     private long[] ends = new long[MaxStages];
     private string[] failures = new string[MaxStages];
 
-    internal RequestTrace(RequestProfiler owner, RequestDiagnosticsHandler diagnostics, long id, string protocol, long startUs) {
+    internal RequestTrace(RequestProfiler? owner, RequestDiagnosticsHandler? diagnostics, long id, string protocol, long startUs) {
         this.owner = owner;
         this.diagnostics = diagnostics;
         this.id = id;
@@ -160,10 +160,14 @@ public class RequestTrace {
         int column = 0;
         long start = 0;
         long elapsed = 0;
+        List<RequestWait>? list = this.waits;
         for (int i = 0; TaskProfiler.ReadWait(report, i, ref file, ref line, ref column,
                 ref kind, ref start, ref elapsed); i++) {
-            if (this.waits == null) { this.waits = new List<RequestWait>(); }
-            this.waits.Add(new RequestWait(file, kind,
+            if (list == null) {
+                list = new List<RequestWait>();
+                this.waits = list;
+            }
+            list.Add(new RequestWait(file, kind,
                 line, column, start - this.startUs, elapsed));
         }
     }
@@ -171,10 +175,14 @@ public class RequestTrace {
     private void CopyExecution(nint report) {
         this.omittedExecution = TaskProfiler.OmittedExecution(report);
         RequestExecutionSlice slice = new RequestExecutionSlice();
+        List<RequestExecutionSlice>? list = this.execution;
         for (int i = 0; TaskProfiler.ReadExecution(report, i, ref slice.tid, ref slice.startUs,
                 ref slice.elapsedUs, ref slice.cpu, ref slice.bytes); i++) {
-            if (this.execution == null) { this.execution = new List<RequestExecutionSlice>(); }
-            this.execution.Add(slice);
+            if (list == null) {
+                list = new List<RequestExecutionSlice>();
+                this.execution = list;
+            }
+            list.Add(slice);
         }
     }
 
@@ -226,7 +234,7 @@ public class RequestTrace {
         }
     }
 
-    public void CompleteSql(int stage, long start, long end, string failure) {
+    public void CompleteSql(int stage, long start, long end, string? failure) {
         if (stage < 0) { return; }
         lock (this.names) {
             if (!this.Recording()) { return; }
@@ -304,7 +312,7 @@ public class RequestTrace {
         }
     }
 
-    internal void Identify(string method, Route route) {
+    internal void Identify(string method, Route? route) {
         lock (this.names) {
             if (!this.Recording()) { return; }
             // Use registered route labels. Unmatched paths may contain user data.
@@ -345,8 +353,8 @@ public class RequestTrace {
     }
 
     private void Complete(int status, string outcome, long sendStartUs, long sendEndUs) {
-        RequestProfiler recorder = null;
-        RequestDiagnosticsHandler report = null;
+        RequestProfiler? recorder = null;
+        RequestDiagnosticsHandler? report = null;
         lock (this.names) {
             if (!this.Recording()) { return; }
             if (outcome == "application_exception") { this.MarkOpenStageFailed("Exception"); }
@@ -395,7 +403,7 @@ public class RequestTrace {
             .WriteProperty("coverage", this.ResourceCoverage())
             .WriteProperty("allocated_bytes", this.resourceBytes).WriteProperty("slices", this.resourceSlices)
             .WriteProperty("unfinished_tasks", this.resourceUnfinishedTasks);
-            if (this.stageCpu != null) {
+            if (this.stageCpu.Length > 0) {
                 writer.WriteProperty("stage_resources", true);
                 if (this.stageCpu[0] >= 0) { writer.WriteProperty("residual_cpu", this.stageCpu[0]); }
                 if (this.stageBytes[0] >= 0) { writer.WriteProperty("residual_allocated_bytes", this.stageBytes[0]); }
@@ -403,9 +411,10 @@ public class RequestTrace {
             writer.WriteEndObject();
             writer.WriteProperty("omitted_waits", this.omittedWaits);
             writer.WritePropertyName("waits").WriteStartArray();
-            if (this.waits != null) {
-                for (int i = 0; i < this.waits.Count; i++) {
-                    RequestWait wait = this.waits[i];
+            List<RequestWait>? waitsList = this.waits;
+            if (waitsList != null) {
+                for (int i = 0; i < waitsList.Count; i++) {
+                    RequestWait wait = waitsList[i];
                     writer.WriteStartObject().WriteProperty("kind", wait.kind).WriteProperty("file", wait.file)
                     .WriteProperty("line", wait.line).WriteProperty("column", wait.column)
                     .WriteProperty("offset_us", wait.offsetUs);
@@ -414,12 +423,13 @@ public class RequestTrace {
                 }
             }
             writer.WriteEndArray();
-            if (this.execution != null || this.omittedExecution > 0) {
+            List<RequestExecutionSlice>? execList = this.execution;
+            if (execList != null || this.omittedExecution > 0) {
                 writer.WriteProperty("omitted_execution_slices", this.omittedExecution)
                     .WritePropertyName("execution_slices").WriteStartArray();
-                if (this.execution != null) {
-                    for (int i = 0; i < this.execution.Count; i = i + 1) {
-                        RequestExecutionSlice slice = this.execution[i];
+                if (execList != null) {
+                    for (int i = 0; i < execList.Count; i = i + 1) {
+                        RequestExecutionSlice slice = execList[i];
                         writer.WriteStartObject().WriteProperty("tid", slice.tid)
                             .WriteProperty("start_us", slice.startUs).WriteProperty("elapsed_us", slice.elapsedUs)
                             .WriteProperty("cpu", slice.cpu).WriteProperty("allocated_bytes", slice.bytes)
@@ -435,7 +445,7 @@ public class RequestTrace {
             .WriteProperty("offset_us", this.starts[i] - this.startUs);
             if (this.ends[i] != 0) { writer.WriteProperty("elapsed_us", this.ends[i] - this.starts[i]); }
             if (this.failures[i] != null) { writer.WriteProperty("failure", this.failures[i]); }
-            if (this.stageCpu != null) {
+            if (this.stageCpu.Length > 0) {
                 if (this.stageCpu[i + 1] >= 0) { writer.WriteProperty("cpu", this.stageCpu[i + 1]); }
                 if (this.stageBytes[i + 1] >= 0) { writer.WriteProperty("allocated_bytes", this.stageBytes[i + 1]); }
             }

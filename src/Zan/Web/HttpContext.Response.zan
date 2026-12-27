@@ -8,8 +8,8 @@ namespace Zan.Web;
 // HttpContext 响应构建与序列化部分：状态码、Header/Cookie 注入、载荷输出及 HTTP/1.1 报文直出。
 public partial class HttpContext {
     public void ReleaseResponseBuf() {
-        if (this.responseSb != null) {
-            StringBuilder sb = this.responseSb;
+        StringBuilder? sb = this.responseSb;
+        if (sb != null) {
             this.responseSb = null;
             if (sb.Length <= 131072 && this.connResponseSb == null) {
                 sb.Clear();
@@ -18,19 +18,22 @@ public partial class HttpContext {
                 HttpBufferPool.Return(sb);
             }
         }
-        if (this.responseBuf != null) {
-            HttpBufferPool.ReturnBytes(this.responseBuf);
-            this.responseBuf = null;
+        if (this.hasResponseBuf) {
+            byte[] rb = this.responseBuf;
+            this.responseBuf = HttpContext.emptyBytes;
+            this.hasResponseBuf = false;
+            HttpBufferPool.ReturnBytes(rb);
         }
         this.responseLen = 0;
     }
 
     internal StringView ResponseWireView() {
         if (this.responseLen <= 0) { return StringView.Empty(); }
-        if (this.responseSb != null) {
-            return new StringView(this.responseSb.BufferPtr(), this.responseLen);
+        StringBuilder? rsb = this.responseSb;
+        if (rsb != null) {
+            return new StringView(rsb.BufferPtr(), this.responseLen);
         }
-        if (this.responseBuf != null) {
+        if (this.hasResponseBuf) {
             return StringView.FromBytes(this.responseBuf, 0, this.responseLen);
         }
         return StringView.Empty();
@@ -40,11 +43,13 @@ public partial class HttpContext {
         if (this.wasHijacked || this.hijacked) { return false; }
         this.ReleaseResponseBuf();
         this.body = "";
-        this.bodyBytes = null;
+        this.hasBinaryBody = false;
+        this.bodyBytes = HttpContext.emptyBytes;
         this.bodyBytesLen = 0;
-        if (this.headers != null) {
-            for (int i = this.headers.Count - 1; i >= 0; i = i - 1) {
-                string header = this.headers[i].ToLower();
+        List<string>? hdrs = this.headers;
+        if (hdrs != null) {
+            for (int i = hdrs.Count - 1; i >= 0; i = i - 1) {
+                string header = hdrs[i].ToLower();
                 bool safe = header.StartsWith("access-control-")
                     || header.StartsWith("vary:")
                     || header.StartsWith("content-security-policy:")
@@ -55,7 +60,7 @@ public partial class HttpContext {
                     || header.StartsWith("referrer-policy:")
                     || header.StartsWith("permissions-policy:")
                     || header.StartsWith("cross-origin-");
-                if (!safe) { this.headers.RemoveAt(i); }
+                if (!safe) { hdrs.RemoveAt(i); }
             }
         }
         this.status = 500;
@@ -138,18 +143,25 @@ public partial class HttpContext {
         return sb.ToString();
     }
 
+    private List<string> EnsureHeaders() {
+        List<string>? h = this.headers;
+        if (h == null) {
+            h = new List<string>();
+            this.headers = h;
+        }
+        return h;
+    }
+
     public HttpContext SetHeader(string name, string val) {
         if (!HttpContext.IsValidHeaderName(name)) { return this; }
-        if (this.headers == null) { this.headers = new List<string>(); }
-        this.headers.Add(name + ": " + HttpContext.HeaderSafe(val));
+        this.EnsureHeaders().Add(name + ": " + HttpContext.HeaderSafe(val));
         return this;
     }
 
     public HttpContext SetCookie(string name, string val, int maxAgeSeconds) {
         string safeName = HttpContext.CookieSafe(name, true);
         if (safeName.Length == 0) { return this; }
-        if (this.headers == null) { this.headers = new List<string>(); }
-        this.headers.Add("Set-Cookie: " + safeName + "="
+        this.EnsureHeaders().Add("Set-Cookie: " + safeName + "="
             + HttpContext.CookieSafe(val, false)
             + "; Max-Age=" + Convert.ToString(maxAgeSeconds)
             + "; Path=/; HttpOnly; SameSite=Lax"
@@ -160,8 +172,7 @@ public partial class HttpContext {
     public HttpContext SetCookieJs(string name, string val, int maxAgeSeconds) {
         string safeName = HttpContext.CookieSafe(name, true);
         if (safeName.Length == 0) { return this; }
-        if (this.headers == null) { this.headers = new List<string>(); }
-        this.headers.Add("Set-Cookie: " + safeName + "="
+        this.EnsureHeaders().Add("Set-Cookie: " + safeName + "="
             + HttpContext.CookieSafe(val, false)
             + "; Max-Age=" + Convert.ToString(maxAgeSeconds)
             + "; Path=/; SameSite=Lax"
@@ -211,9 +222,10 @@ public partial class HttpContext {
         return GeoAgent.WantsMarkdown(this);
     }
 
-    public void Binary(string mime, byte[] data, int len) {
+    public void Binary(string mime, byte[]? data, int len) {
         this.contentType = HttpContext.HeaderSafe(mime);
-        this.bodyBytes = data;
+        this.hasBinaryBody = data != null;
+        this.bodyBytes = data != null ? data : HttpContext.emptyBytes;
         int safeLen = len < 0 ? 0 : len;
         if (data == null) {
             safeLen = 0;
@@ -225,7 +237,7 @@ public partial class HttpContext {
         this.ended = true;
     }
 
-    public bool IsBinary() { return this.bodyBytes != null; }
+    public bool IsBinary() { return this.hasBinaryBody; }
     public byte[] BodyBytes() { return this.bodyBytes; }
     public int BodyBytesLen() { return this.bodyBytesLen; }
     public string ResponseBody() { return this.body; }
@@ -237,7 +249,7 @@ public partial class HttpContext {
 
     public int BodyLength() {
         if (this.StatusForbidsBody()) { return 0; }
-        if (this.bodyBytes != null) { return this.bodyBytesLen > 0 ? this.bodyBytesLen : 0; }
+        if (this.hasBinaryBody) { return this.bodyBytesLen > 0 ? this.bodyBytesLen : 0; }
         return this.body != null ? this.body.Length : 0;
     }
 
@@ -292,17 +304,15 @@ public partial class HttpContext {
         ApiEnvelope o = new ApiEnvelope();
         o.code = code;
         o.msg = msg;
-        JsonValue dv = JsonValue.ParseLenient(data);
-        if (dv == null) { dv = JsonValue.NewStr(data); }
-        o.data = dv;
+        JsonValue? parsed = JsonValue.ParseLenient(data);
+        o.data = parsed != null ? parsed : JsonValue.NewStr(data);
         this.Json(Json.Serialize<ApiEnvelope>(o));
     }
 
     public void Redirect(string url) {
         this.status = 302;
         this.statusText = "Found";
-        if (this.headers == null) { this.headers = new List<string>(); }
-        this.headers.Add("Location: " + HttpContext.HeaderSafe(url));
+        this.EnsureHeaders().Add("Location: " + HttpContext.HeaderSafe(url));
         this.body = "";
         this.ended = true;
     }
@@ -324,19 +334,21 @@ public partial class HttpContext {
     }
 
     public void BuildResponseDirect(bool keepAlive) {
-        if (this.responseSb != null || this.responseBuf != null) {
+        if (this.responseSb != null || this.hasResponseBuf) {
             this.ReleaseResponseBuf();
         }
-        RequestTrace trace = this.Trace;
+        RequestTrace? trace = this.Trace;
         int stage = trace != null ? trace.Begin("pack_response") : -1;
         if (trace != null && trace.Id() > 0) { this.SetHeader("X-Zan-Request-Profile", Convert.ToString(trace.Id())); }
         bool statusBodyless = this.StatusForbidsBody();
         bool omitBody = this.method == "HEAD" || statusBodyless;
         bool forbidFraming = statusBodyless && this.status != 304;
-        StringBuilder sb = this.connResponseSb;
-        if (sb != null) {
+        StringBuilder? pooled = this.connResponseSb;
+        StringBuilder sb;
+        if (pooled != null) {
             this.connResponseSb = null;
-            sb.Clear();
+            pooled.Clear();
+            sb = pooled;
         } else {
             sb = HttpBufferPool.Rent();
         }
@@ -357,7 +369,7 @@ public partial class HttpContext {
             sb.Append(HttpContext.HeaderSafe(ct));
         }
         if (!statusBodyless) {
-            int blen = this.bodyBytes != null
+            int blen = this.hasBinaryBody
                 ? (this.bodyBytesLen > 0 ? this.bodyBytesLen : 0)
                 : (this.body != null ? this.body.Length : 0);
             if (blen == 0) {
@@ -367,15 +379,16 @@ public partial class HttpContext {
                 sb.Append(blen);
             }
         }
-        int hn = this.headers != null ? this.headers.Count : 0;
-        if (hn == 0) {
+        List<string>? hdrs = this.headers;
+        int hn = hdrs != null ? hdrs.Count : 0;
+        if (hdrs == null || hn == 0) {
             if (keepAlive) { sb.Append("\r\nConnection: keep-alive\r\nServer: Zan/1.0\r\n\r\n"); }
             else { sb.Append("\r\nConnection: close\r\nServer: Zan/1.0\r\n\r\n"); }
         } else {
             if (keepAlive) { sb.Append("\r\nConnection: keep-alive\r\nServer: Zan/1.0"); }
             else { sb.Append("\r\nConnection: close\r\nServer: Zan/1.0"); }
             for (int i = 0; i < hn; i = i + 1) {
-                string header = this.headers[i];
+                string header = hdrs[i];
                 int colon = header.IndexOf(":");
                 if (colon >= 0) {
                     if (HttpContext.HeaderNameIs(header, colon, "transfer-encoding")) {
@@ -392,7 +405,7 @@ public partial class HttpContext {
             sb.Append("\r\n\r\n");
         }
 
-        if (this.bodyBytes != null) {
+        if (this.hasBinaryBody) {
             int headLen = sb.Length;
             int bodyLen = omitBody ? 0 : this.BodyLength();
             if (bodyLen < 0) { bodyLen = 0; }
@@ -411,6 +424,7 @@ public partial class HttpContext {
                 Buffer.BlockCopy(this.bodyBytes, 0, buf, headLen, bodyLen);
             }
             this.responseBuf = buf;
+            this.hasResponseBuf = true;
             this.responseLen = total;
         } else {
             if (!omitBody && this.body != null && this.body.Length > 0) {
@@ -427,7 +441,7 @@ public partial class HttpContext {
         StringView wire = this.ResponseWireView();
         if (wire.length <= 0) { return ""; }
         int slen = wire.length;
-        if (this.bodyBytes != null && this.method != "HEAD" &&
+        if (this.hasBinaryBody && this.method != "HEAD" &&
             !this.StatusForbidsBody()) {
             int blen = this.BodyLength();
             if (blen > 0 && slen > blen) { slen = slen - blen; }

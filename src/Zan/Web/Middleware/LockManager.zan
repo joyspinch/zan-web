@@ -5,7 +5,7 @@ namespace Zan.Web;
 
 // Request-lock registry: lock-free atomic sequence + SharedTable millisecond-expiry self-healing business-key locks.
 public class LockManager : IDisposable {
-    private SharedTable table;
+    private SharedTable? table;
     private long ownerPrefix;
     private AtomicInt ownerSequence;
     private long leaseMs;
@@ -20,8 +20,9 @@ public class LockManager : IDisposable {
 
     public void Dispose() {
         lock (this) {
-            if (this.table != null) {
-                this.table.Close();
+            SharedTable? tbl = this.table;
+            if (tbl != null) {
+                tbl.Close();
                 this.table = null;
             }
         }
@@ -58,7 +59,7 @@ public class LockManager : IDisposable {
     }
 
     public long OsHandle() {
-        SharedTable tbl = this.table;
+        SharedTable? tbl = this.table;
         if (tbl == null) { return 0; }
         return tbl.OsHandle();
     }
@@ -93,13 +94,15 @@ public class LockManager : IDisposable {
         return this.ownerPrefix | seq;
     }
 
+    private static LockLease emptyLease = new LockLease("", 0L);
+
     // 动态业务键加锁（无锁原子序号 + 共享表毫秒到期自愈）：
     // 成功返回 true 及租约；已被占用返回 false 并通过 remainingMs 返回精确剩余毫秒（供 {#s}/{#e} 提示与 Retry-After）。
     public bool TryAcquireKey(string key, long ttlMs, out long remainingMs, out LockLease lease) {
         remainingMs = 0L;
-        lease = null;
+        lease = LockManager.emptyLease;
         if (key == null || key.Length == 0) { return false; }
-        SharedTable tbl = this.table;
+        SharedTable? tbl = this.table;
         if (tbl == null) { return false; }
         long effTtl = ttlMs > 0L ? ttlMs : this.leaseMs;
         long nowMs = DateTime.GetCurrentUnixMilliseconds();
@@ -115,7 +118,7 @@ public class LockManager : IDisposable {
     }
 
     // 取租约：键为空、表未就绪或键已被持有都返回 null。
-    public LockLease TryAcquire(string key) {
+    public LockLease? TryAcquire(string key) {
         long rem;
         LockLease lease;
         if (this.TryAcquireKey(key, this.leaseMs, out rem, out lease)) {
@@ -124,7 +127,7 @@ public class LockManager : IDisposable {
         return null;
     }
 
-    public LockLease TryAcquire(string key, long ttlMs) {
+    public LockLease? TryAcquire(string key, long ttlMs) {
         long rem;
         LockLease lease;
         if (this.TryAcquireKey(key, ttlMs, out rem, out lease)) {
@@ -134,8 +137,8 @@ public class LockManager : IDisposable {
     }
 
     // 释放租约：delayMs <= 0 立即释放；delayMs > 0 原地把共享内存槽位到期戳改写为 now + delayMs 自愈过期（零后台协程、防连点抖动）。
-    public void ReleaseKey(LockLease lease, long delayMs = 0) {
-        SharedTable tbl = this.table;
+    public void ReleaseKey(LockLease? lease, long delayMs = 0) {
+        SharedTable? tbl = this.table;
         if (lease == null || tbl == null) { return; }
         string k = lease.Key();
         if (delayMs > 0L) {
@@ -151,7 +154,7 @@ public class LockManager : IDisposable {
     }
 
     // 释放租约（须为本持有者）；lease 为 null 或表未就绪时静默返回。
-    public void Release(LockLease lease) {
+    public void Release(LockLease? lease) {
         this.ReleaseKey(lease, 0L);
     }
 }

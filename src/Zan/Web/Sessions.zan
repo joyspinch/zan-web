@@ -8,7 +8,7 @@ namespace Zan.Web;
 public class Sessions : ISessionStorage, IDisposable {
     private static const int MaxPrunePerIssue = 256;
     private static const int DefaultShardCount = 16;
-    private SessionShard[] shards;
+    private SessionShard[] shards = new SessionShard[0];
     private int shardMask;
     private int capacity;
     private int defaultTtl;
@@ -132,8 +132,8 @@ internal class SessionShard {
     private static const int MaxPrunePerIssue = 256;
     private nint mu;
     private Dictionary<string, SessionEntry> map;
-    private SessionEntry head;
-    private SessionEntry tail;
+    private SessionEntry? head;
+    private SessionEntry? tail;
     private int capacity;
     // 缓存行填充（64B）：避免相邻分片在多核高并发读写 head/tail 时触发伪共享。
     private long pad0;
@@ -249,9 +249,9 @@ internal class SessionShard {
     }
 
     private void ClearInternal() {
-        SessionEntry curr = this.head;
+        SessionEntry? curr = this.head;
         while (curr != null) {
-            SessionEntry next = curr.next;
+            SessionEntry? next = curr.next;
             curr.prev = null;
             curr.next = null;
             curr = next;
@@ -262,10 +262,11 @@ internal class SessionShard {
     }
 
     private void AddToHeadInternal(SessionEntry node) {
+        SessionEntry? oldHead = this.head;
         node.prev = null;
-        node.next = this.head;
-        if (this.head != null) {
-            this.head.prev = node;
+        node.next = oldHead;
+        if (oldHead != null) {
+            oldHead.prev = node;
         }
         this.head = node;
         if (this.tail == null) {
@@ -274,15 +275,17 @@ internal class SessionShard {
     }
 
     private void RemoveNodeInternal(SessionEntry node) {
-        if (node.prev != null) {
-            node.prev.next = node.next;
+        SessionEntry? prev = node.prev;
+        SessionEntry? next = node.next;
+        if (prev != null) {
+            prev.next = next;
         } else {
-            this.head = node.next;
+            this.head = next;
         }
-        if (node.next != null) {
-            node.next.prev = node.prev;
+        if (next != null) {
+            next.prev = prev;
         } else {
-            this.tail = node.prev;
+            this.tail = prev;
         }
         node.prev = null;
         node.next = null;
@@ -295,17 +298,17 @@ internal class SessionShard {
     }
 
     private void EvictTailInternal() {
-        if (this.tail == null) { return; }
-        SessionEntry victim = this.tail;
+        SessionEntry? victim = this.tail;
+        if (victim == null) { return; }
         this.RemoveNodeInternal(victim);
         this.map.Remove(victim.token);
     }
 
     private void PruneExpiredInternal(long nowSeconds) {
-        SessionEntry curr = this.tail;
+        SessionEntry? curr = this.tail;
         int budget = SessionShard.MaxPrunePerIssue;
         while (curr != null && budget > 0) {
-            SessionEntry prevNode = curr.prev;
+            SessionEntry? prevNode = curr.prev;
             if (curr.expiresAt > 0L && curr.expiresAt <= nowSeconds) {
                 this.RemoveNodeInternal(curr);
                 this.map.Remove(curr.token);
@@ -320,8 +323,8 @@ internal class SessionEntry {
     internal string token;
     internal string uid;
     internal long expiresAt;
-    internal weak SessionEntry prev;
-    internal SessionEntry next;
+    internal weak SessionEntry? prev;
+    internal SessionEntry? next;
 
     internal SessionEntry() {
         this.token = "";

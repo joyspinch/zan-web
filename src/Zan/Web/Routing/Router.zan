@@ -12,10 +12,12 @@ public class Router {
     private List<Route> dynamics;  // contain {param} segments: matched per-segment
     private List<Route> regexes;   // regex patterns: matched by Regex.Find / IsMatch
     // 不可变索引快照（Add/AddRegex 在锁内置空，Match/PathExists 懒构建后无锁只读）。
-    private StaticRouteIndex staticIndex;
+    private StaticRouteIndex? staticIndex;
     private bool hasUpperStatic;
+    private bool dynArrReady;
     private Route[] dynArr;
-    private DynRouteNode dynRoot;
+    private DynRouteNode? dynRoot;
+    private bool regexArrReady;
     private Route[] regexArr;
     private List<Route> flat;
     // 路由统计键元数据实体列表（结构化管理，消除平行列表）。
@@ -23,9 +25,9 @@ public class Router {
     private long[] statHashes;
     private AtomicInt statActive;
     // 跨进程共享路由统计表（记录命中次数与总微秒耗时）。
-    private SharedTable routeStats;
+    private SharedTable? routeStats;
     // 跨进程共享路由属性查找表（服务器启动时一次性预装载，用于极速 O(1) 匹配与 404 判定）。
-    private RouteTable routeTable;
+    private RouteTable? routeTable;
 
     public Router() {
         this.statics = new List<Route>();
@@ -33,12 +35,14 @@ public class Router {
         this.regexes = new List<Route>();
         this.staticIndex = null;
         this.hasUpperStatic = false;
-        this.dynArr = null;
+        this.dynArrReady = false;
+        this.dynArr = new Route[0];
         this.dynRoot = null;
-        this.regexArr = null;
+        this.regexArrReady = false;
+        this.regexArr = new Route[0];
         this.flat = new List<Route>();
         this.statEntries = new List<RouteStatEntry>();
-        this.statHashes = null;
+        this.statHashes = new long[0];
         this.statActive = new AtomicInt(0);
         this.routeStats = null;
         this.routeTable = null;
@@ -50,7 +54,7 @@ public class Router {
 
     // 注册一条路由并返回 Route（可继续 fluent 配置）。
     // 无 {param} 段的路由进静态桶并建哈希索引，其余进动态桶。
-    public Route Add(string method, string pattern, HttpHandler handler) {
+    public Route Add(string method, string pattern, HttpHandler? handler) {
         string m = method != null ? method : "";
         string p = pattern != null ? pattern : "";
         Route r = new Route(m, p, handler);
@@ -60,7 +64,7 @@ public class Router {
                 this.staticIndex = null;
             } else {
                 this.dynamics.Add(r);
-                this.dynArr = null;
+                this.dynArrReady = false;
                 this.dynRoot = null;
             }
             r.SetIdx(this.flat.Count);
@@ -70,13 +74,13 @@ public class Router {
     }
 
     // 注册一条正则路由并返回 Route（可继续 fluent 配置）。
-    public Route AddRegex(string method, string pattern, HttpHandler handler) {
+    public Route AddRegex(string method, string pattern, HttpHandler? handler) {
         string m = method != null ? method : "";
         string p = pattern != null ? pattern : "";
         Route r = new Route(m, p, handler, true);
         lock (this) {
             this.regexes.Add(r);
-            this.regexArr = null;
+            this.regexArrReady = false;
             r.SetIdx(this.flat.Count);
             this.flat.Add(r);
         }
@@ -110,26 +114,28 @@ public class Router {
         lock (this) {
             if (this.flat.Count == 0 || this.routeStats != null) { return; }
             this.HashRouteKeys();
-            SharedTable t = this.NewStatsTable();
+            SharedTable raw = this.NewStatsTable();
+            SharedTable? toClose = raw;
             try {
-                t.Label("web route stats");
-                if (!t.CreateAnonymous()) { return; }
+                raw.Label("web route stats");
+                if (!raw.CreateAnonymous()) { return; }
                 for (int i = 0; i < this.statEntries.Count; i = i + 1) {
                     long key = this.statEntries[i].Hash();
-                    if (!t.SetIntAt(key, "hits", 0) || !t.SetIntAt(key, "total_us", 0)) { return; }
+                    if (!raw.SetIntAt(key, "hits", 0) || !raw.SetIntAt(key, "total_us", 0)) { return; }
                 }
-                this.routeStats = t;
-                t = null;
+                this.routeStats = raw;
+                toClose = null;
             } finally {
-                if (t != null) { t.Close(); }
+                if (toClose != null) { toClose.Close(); }
             }
         }
     }
 
     public long StatsOsHandle() {
         lock (this) {
-            if (this.routeStats == null) { return 0; }
-            return this.routeStats.OsHandle();
+            SharedTable? rs = this.routeStats;
+            if (rs == null) { return 0; }
+            return rs.OsHandle();
         }
     }
 
@@ -137,14 +143,15 @@ public class Router {
         lock (this) {
             if (this.flat.Count == 0 || osHandle <= 0 || this.routeStats != null) { return; }
             this.HashRouteKeys();
-            SharedTable t = SharedTable.Attach(osHandle);
+            SharedTable raw = SharedTable.Attach(osHandle);
+            SharedTable? toClose = raw;
             try {
-                if (!t.IsOpen()) { return; }
-                t.Label("web route stats");
-                this.routeStats = t;
-                t = null;
+                if (!raw.IsOpen()) { return; }
+                raw.Label("web route stats");
+                this.routeStats = raw;
+                toClose = null;
             } finally {
-                if (t != null) { t.Close(); }
+                if (toClose != null) { toClose.Close(); }
             }
         }
     }
@@ -152,8 +159,9 @@ public class Router {
     public void InitRouteTableShared() {
         lock (this) {
             if (this.flat.Count == 0 || this.routeTable != null) { return; }
-            RouteTable rt = RouteTable.Create("", this.flat.Count + 16);
+            RouteTable? rt = RouteTable.Create("", this.flat.Count + 16);
             if (rt == null) { return; }
+            RouteTable? toDispose = rt;
             try {
                 HashSet<string> seen = new HashSet<string>();
                 for (int i = 0; i < this.statics.Count; i = i + 1) {
@@ -165,17 +173,18 @@ public class Router {
                     if (!rt.Add(r.Method(), r.Pattern(), auth, 0, menu, r.Action(), r.Idx())) { return; }
                 }
                 this.routeTable = rt;
-                rt = null;
+                toDispose = null;
             } finally {
-                if (rt != null) { rt.Dispose(); }
+                if (toDispose != null) { toDispose.Dispose(); }
             }
         }
     }
 
     public long RouteTableOsHandle() {
         lock (this) {
-            if (this.routeTable == null) { return 0; }
-            return this.routeTable.OsHandle();
+            RouteTable? rt = this.routeTable;
+            if (rt == null) { return 0; }
+            return rt.OsHandle();
         }
     }
 
@@ -188,10 +197,11 @@ public class Router {
 
     // 停机关闭共享表前先摘除指针并排空无锁在途写者，杜绝悬垂访问同时消除每请求全局互斥锁。
     public void CloseShared() {
-        SharedTable closingStats = null;
+        SharedTable? closingStats = null;
         lock (this) {
-            if (this.routeTable != null) {
-                this.routeTable.Dispose();
+            RouteTable? rt = this.routeTable;
+            if (rt != null) {
+                rt.Dispose();
                 this.routeTable = null;
             }
             closingStats = this.routeStats;
@@ -212,9 +222,9 @@ public class Router {
     }
 
     public void RecordHit(int idx, long us) {
-        SharedTable tbl = this.routeStats;
+        SharedTable? tbl = this.routeStats;
         long[] hashes = this.statHashes;
-        if (tbl == null || hashes == null || idx < 0 || idx >= hashes.Length) { return; }
+        if (tbl == null || idx < 0 || idx >= hashes.Length) { return; }
         this.statActive.Increment();
         try {
             if (this.routeStats == tbl) {
@@ -244,12 +254,13 @@ public class Router {
     public List<RouteHitDoc> Stats() {
         List<RouteHitDoc> outp = new List<RouteHitDoc>();
         lock (this) {
-            if (this.routeStats == null) { return outp; }
+            SharedTable? rs = this.routeStats;
+            if (rs == null) { return outp; }
             for (int i = 0; i < this.statEntries.Count; i = i + 1) {
                 RouteStatEntry entry = this.statEntries[i];
-                long hits = this.routeStats.GetIntAt(entry.Hash(), "hits");
+                long hits = rs.GetIntAt(entry.Hash(), "hits");
                 if (hits > 0) {
-                    long totalUs = this.routeStats.GetIntAt(entry.Hash(), "total_us");
+                    long totalUs = rs.GetIntAt(entry.Hash(), "total_us");
                     long avgUs = totalUs / hits;
                     outp.Add(new RouteHitDoc(entry.Key(), hits, avgUs));
                 }
@@ -362,59 +373,62 @@ public class Router {
     }
 
     private StaticRouteIndex EnsureStaticIndex() {
-        StaticRouteIndex idx = this.staticIndex;
+        StaticRouteIndex? idx = this.staticIndex;
         if (idx != null) { return idx; }
         lock (this) {
-            if (this.staticIndex == null) {
-                this.staticIndex = this.BuildStaticIndexLocked();
-            }
-            return this.staticIndex;
+            StaticRouteIndex? cur = this.staticIndex;
+            if (cur != null) { return cur; }
+            StaticRouteIndex built = this.BuildStaticIndexLocked();
+            this.staticIndex = built;
+            return built;
         }
     }
 
     private Route[] EnsureDynArr() {
-        Route[] arr = this.dynArr;
-        if (arr != null) { return arr; }
+        if (this.dynArrReady) { return this.dynArr; }
         lock (this) {
-            if (this.dynArr == null) {
+            if (!this.dynArrReady) {
                 int n = this.dynamics.Count;
                 Route[] d = new Route[n];
                 for (int i = 0; i < n; i = i + 1) { d[i] = this.dynamics[i]; }
                 this.dynArr = d;
+                this.dynArrReady = true;
             }
             return this.dynArr;
         }
     }
 
     private DynRouteNode EnsureDynRoot() {
-        DynRouteNode root = this.dynRoot;
+        DynRouteNode? root = this.dynRoot;
         if (root != null) { return root; }
         lock (this) {
-            if (this.dynRoot == null) {
-                int n = this.dynamics.Count;
-                if (n == 0) {
-                    this.dynRoot = new DynRouteNode(null, null, null, 0, null, null, 2147483647);
-                } else {
-                    DynRouteBuilder builder = new DynRouteBuilder();
-                    for (int i = 0; i < n; i = i + 1) {
-                        builder.Insert(this.dynamics[i], 0);
-                    }
-                    this.dynRoot = builder.Freeze();
+            DynRouteNode? cur = this.dynRoot;
+            if (cur != null) { return cur; }
+            DynRouteNode built;
+            int n = this.dynamics.Count;
+            if (n == 0) {
+                built = new DynRouteNode(new string[0], new DynRouteNode[0], new int[0], 0, null, new Route[0], 2147483647);
+            } else {
+                DynRouteBuilder builder = new DynRouteBuilder();
+                for (int i = 0; i < n; i = i + 1) {
+                    builder.Insert(this.dynamics[i], 0);
                 }
+                built = builder.Freeze();
             }
-            return this.dynRoot;
+            this.dynRoot = built;
+            return built;
         }
     }
 
-    private static Route MatchDynTrie(
-        DynRouteNode node, string path, int pathLen, int pos, string method, Route best, int bestIdx
+    private static Route? MatchDynTrie(
+        DynRouteNode? node, string path, int pathLen, int pos, string method, Route? best, int bestIdx
     ) {
         if (node == null || node.minIdx >= bestIdx) { return best; }
         Span<byte> pb = pathLen > 0 ? new Span<byte>((nint)path, pathLen) : new Span<byte>((nint)0, 0);
         while (pos < pathLen && pb[pos] == 47) { pos = pos + 1; }
         if (pos >= pathLen) {
             Route[] routes = node.routes;
-            if (routes != null) {
+            if (routes.Length > 0) {
                 for (int i = 0; i < routes.Length; i = i + 1) {
                     Route r = routes[i];
                     if (r.Idx() >= bestIdx) { break; }
@@ -429,8 +443,8 @@ public class Router {
         while (pos < pathLen && pb[pos] != 47) { pos = pos + 1; }
         int segLen = pos - start;
 
-        DynRouteNode sChild = node.FindStatic(path, start, segLen);
-        DynRouteNode pChild = node.paramChild;
+        DynRouteNode? sChild = node.FindStatic(path, start, segLen);
+        DynRouteNode? pChild = node.paramChild;
         if (sChild != null && pChild != null) {
             if (sChild.minIdx <= pChild.minIdx) {
                 best = Router.MatchDynTrie(sChild, path, pathLen, pos, method, best, bestIdx);
@@ -456,18 +470,18 @@ public class Router {
         return best;
     }
 
-    private static bool PathExistsDynTrie(DynRouteNode node, string path, int pathLen, int pos) {
+    private static bool PathExistsDynTrie(DynRouteNode? node, string path, int pathLen, int pos) {
         if (node == null) { return false; }
         Span<byte> pb = pathLen > 0 ? new Span<byte>((nint)path, pathLen) : new Span<byte>((nint)0, 0);
         while (pos < pathLen && pb[pos] == 47) { pos = pos + 1; }
         if (pos >= pathLen) {
-            return node.routes != null && node.routes.Length > 0;
+            return node.routes.Length > 0;
         }
         int start = pos;
         while (pos < pathLen && pb[pos] != 47) { pos = pos + 1; }
         int segLen = pos - start;
 
-        DynRouteNode sChild = node.FindStatic(path, start, segLen);
+        DynRouteNode? sChild = node.FindStatic(path, start, segLen);
         if (sChild != null && Router.PathExistsDynTrie(sChild, path, pathLen, pos)) {
             return true;
         }
@@ -478,14 +492,14 @@ public class Router {
     }
 
     private Route[] EnsureRegexArr() {
-        Route[] arr = this.regexArr;
-        if (arr != null) { return arr; }
+        if (this.regexArrReady) { return this.regexArr; }
         lock (this) {
-            if (this.regexArr == null) {
+            if (!this.regexArrReady) {
                 int n = this.regexes.Count;
                 Route[] d = new Route[n];
                 for (int i = 0; i < n; i = i + 1) { d[i] = this.regexes[i]; }
                 this.regexArr = d;
+                this.regexArrReady = true;
             }
             return this.regexArr;
         }
@@ -533,7 +547,7 @@ public class Router {
         return Buffer.GetString(buf, 0, outLen);
     }
 
-    private static Route LookupStatic(StaticRouteIndex idx, string method, string path) {
+    private static Route? LookupStatic(StaticRouteIndex idx, string method, string path) {
         int[] slots = idx.hashSlots;
         Route[] sarr = idx.staticArr;
         int cap = slots.Length;
@@ -658,7 +672,7 @@ public class Router {
         return true;
     }
 
-    public Route Match(HttpContext ctx) {
+    public Route? Match(HttpContext ctx) {
         if (ctx == null) { return null; }
         string method = ctx.Method();
         string path = ctx.Path();
@@ -670,7 +684,7 @@ public class Router {
         if (sidx.staticArr.Length > 0) {
             int plen = path.Length;
             if (plen >= sidx.minStaticLen && plen <= sidx.maxStaticLen) {
-                Route hit = Router.LookupStatic(sidx, method, path);
+                Route? hit = Router.LookupStatic(sidx, method, path);
                 if (hit != null) { return hit; }
                 if (sidx.hasWildcardStatic) {
                     hit = Router.LookupStatic(sidx, "*", path);
@@ -681,7 +695,7 @@ public class Router {
             if (normPath != path) {
                 int nlen = normPath.Length;
                 if (nlen >= sidx.minStaticLen && nlen <= sidx.maxStaticLen) {
-                    Route hit = Router.LookupStatic(sidx, method, normPath);
+                    Route? hit = Router.LookupStatic(sidx, method, normPath);
                     if (hit != null) { return hit; }
                     if (sidx.hasWildcardStatic) {
                         hit = Router.LookupStatic(sidx, "*", normPath);
@@ -694,7 +708,7 @@ public class Router {
         // 动态分段路由（不可变段前缀树 O(段数) 零分配匹配，minIdx 剪枝严格保持注册顺序优先级）
         DynRouteNode droot = this.EnsureDynRoot();
         if (droot.minIdx < 2147483647) {
-            Route hit = Router.MatchDynTrie(droot, path, path.Length, 0, method, null, 2147483647);
+            Route? hit = Router.MatchDynTrie(droot, path, path.Length, 0, method, null, 2147483647);
             if (hit != null) {
                 Router.ExtractRouteParams(hit, path, ctx.EnsureRouteParams());
                 return hit;
@@ -707,20 +721,22 @@ public class Router {
         if (regCount > 0) {
             for (int ri = 0; ri < regCount; ri = ri + 1) {
                 Route r = rarr[ri];
-                if (r.Method() == method || r.Method() == "*") {
-                    Match m = null;
+                Regex? rx = r.Regex();
+                if ((r.Method() == method || r.Method() == "*") && rx != null) {
+                    Match? m = null;
                     try {
-                        m = r.Regex().Find(path);
+                        m = rx.Find(path);
                     } catch (RegexBudgetException) {
                         continue;
                     }
                     if (m != null && m.Success()) {
                         StrMap routeParams = ctx.EnsureRouteParams();
-                        if (r.RegexGroupNames() != null) {
-                            for (int gi = 0; gi < r.RegexGroupNames().Count; gi = gi + 1) {
-                                string gname = r.RegexGroupNames()[gi];
+                        List<string>? gnames = r.RegexGroupNames();
+                        if (gnames != null) {
+                            for (int gi = 0; gi < gnames.Count; gi = gi + 1) {
+                                string gname = gnames[gi];
                                 if (gname.Length > 0) {
-                                    int gnum = r.Regex().GroupNumber(gname);
+                                    int gnum = rx.GroupNumber(gname);
                                     if (gnum >= 0 && m.GroupSuccess(gnum)) {
                                         routeParams.Set(gname, m.Group(gnum));
                                     }
@@ -838,7 +854,8 @@ public class Router {
         if (regCount > 0) {
             for (int ri = 0; ri < regCount; ri = ri + 1) {
                 try {
-                    if (rarr[ri].Regex().IsMatch(path)) { return true; }
+                    Regex? rx = rarr[ri].Regex();
+                    if (rx != null && rx.IsMatch(path)) { return true; }
                 } catch (RegexBudgetException) {
                     continue;
                 }
@@ -949,7 +966,7 @@ internal class DynRouteNode {
     internal DynRouteNode[] childVals;
     internal int[] hashSlots;
     internal int hashMask;
-    internal DynRouteNode paramChild;
+    internal DynRouteNode? paramChild;
     internal Route[] routes;
     internal int minIdx;
 
@@ -958,7 +975,7 @@ internal class DynRouteNode {
         DynRouteNode[] childVals,
         int[] hashSlots,
         int hashMask,
-        DynRouteNode paramChild,
+        DynRouteNode? paramChild,
         Route[] routes,
         int minIdx
     ) {
@@ -995,11 +1012,11 @@ internal class DynRouteNode {
         return true;
     }
 
-    internal DynRouteNode FindStatic(string path, int start, int len) {
+    internal DynRouteNode? FindStatic(string path, int start, int len) {
         string[] keys = this.childKeys;
-        if (keys == null || keys.Length == 0) { return null; }
+        if (keys.Length == 0) { return null; }
         int[] slots = this.hashSlots;
-        if (slots == null) {
+        if (slots.Length == 0) {
             int n = keys.Length;
             for (int i = 0; i < n; i = i + 1) {
                 if (DynRouteNode.SegEquals(keys[i], path, start, len)) {
@@ -1025,10 +1042,10 @@ internal class DynRouteNode {
 
 // 动态路由段前缀树构建器（仅在锁内懒构建快照期间瞬态使用）。
 internal class DynRouteBuilder {
-    internal List<string> childKeys;
-    internal List<DynRouteBuilder> childVals;
-    internal DynRouteBuilder paramChild;
-    internal List<Route> routes;
+    internal List<string>? childKeys;
+    internal List<DynRouteBuilder>? childVals;
+    internal DynRouteBuilder? paramChild;
+    internal List<Route>? routes;
     internal int minIdx;
 
     internal DynRouteBuilder() {
@@ -1043,47 +1060,61 @@ internal class DynRouteBuilder {
         int ridx = r.Idx();
         if (ridx < this.minIdx) { this.minIdx = ridx; }
         if (depth >= r.segCount) {
-            if (this.routes == null) { this.routes = new List<Route>(); }
-            this.routes.Add(r);
+            List<Route>? rlist = this.routes;
+            if (rlist == null) {
+                rlist = new List<Route>();
+                this.routes = rlist;
+            }
+            rlist.Add(r);
             return;
         }
         if (r.paramNameArr[depth].Length > 0) {
-            if (this.paramChild == null) { this.paramChild = new DynRouteBuilder(); }
-            this.paramChild.Insert(r, depth + 1);
+            DynRouteBuilder? pc = this.paramChild;
+            if (pc == null) {
+                pc = new DynRouteBuilder();
+                this.paramChild = pc;
+            }
+            pc.Insert(r, depth + 1);
             return;
         }
         string seg = r.segArr[depth];
-        if (this.childKeys == null) {
-            this.childKeys = new List<string>();
-            this.childVals = new List<DynRouteBuilder>();
+        List<string>? ck = this.childKeys;
+        List<DynRouteBuilder>? cv = this.childVals;
+        if (ck == null || cv == null) {
+            ck = new List<string>();
+            cv = new List<DynRouteBuilder>();
+            this.childKeys = ck;
+            this.childVals = cv;
         }
         int found = -1;
-        for (int i = 0; i < this.childKeys.Count; i = i + 1) {
-            if (this.childKeys[i] == seg) { found = i; break; }
+        for (int i = 0; i < ck.Count; i = i + 1) {
+            if (ck[i] == seg) { found = i; break; }
         }
-        DynRouteBuilder child = null;
+        DynRouteBuilder child;
         if (found >= 0) {
-            child = this.childVals[found];
+            child = cv[found];
         } else {
             child = new DynRouteBuilder();
-            this.childKeys.Add(seg);
-            this.childVals.Add(child);
+            ck.Add(seg);
+            cv.Add(child);
         }
         child.Insert(r, depth + 1);
     }
 
     internal DynRouteNode Freeze() {
-        string[] keysArr = null;
-        DynRouteNode[] valsArr = null;
-        int[] slots = null;
+        string[] keysArr = new string[0];
+        DynRouteNode[] valsArr = new DynRouteNode[0];
+        int[] slots = new int[0];
         int mask = 0;
-        if (this.childKeys != null && this.childKeys.Count > 0) {
-            int cnt = this.childKeys.Count;
+        List<string>? ck = this.childKeys;
+        List<DynRouteBuilder>? cv = this.childVals;
+        if (ck != null && cv != null && ck.Count > 0) {
+            int cnt = ck.Count;
             keysArr = new string[cnt];
             valsArr = new DynRouteNode[cnt];
             for (int i = 0; i < cnt; i = i + 1) {
-                keysArr[i] = this.childKeys[i];
-                valsArr[i] = this.childVals[i].Freeze();
+                keysArr[i] = ck[i];
+                valsArr[i] = cv[i].Freeze();
             }
             if (cnt > 4) {
                 long capL = 16L;
@@ -1101,12 +1132,14 @@ internal class DynRouteBuilder {
                 }
             }
         }
-        DynRouteNode pchild = this.paramChild != null ? this.paramChild.Freeze() : null;
-        Route[] rArr = null;
-        if (this.routes != null && this.routes.Count > 0) {
-            int rn = this.routes.Count;
+        DynRouteBuilder? pc = this.paramChild;
+        DynRouteNode? pchild = pc != null ? pc.Freeze() : null;
+        Route[] rArr = new Route[0];
+        List<Route>? rlist = this.routes;
+        if (rlist != null && rlist.Count > 0) {
+            int rn = rlist.Count;
             rArr = new Route[rn];
-            for (int i = 0; i < rn; i = i + 1) { rArr[i] = this.routes[i]; }
+            for (int i = 0; i < rn; i = i + 1) { rArr[i] = rlist[i]; }
         }
         return new DynRouteNode(keysArr, valsArr, slots, mask, pchild, rArr, this.minIdx);
     }

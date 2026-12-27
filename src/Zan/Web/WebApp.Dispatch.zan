@@ -17,7 +17,7 @@ public partial class WebApp {
     private static string err503 = "{\"code\":\"503\",\"msg\":\"service unavailable\"}";
     private static string err500noResp = "{\"code\":\"500\",\"msg\":\"handler produced no response\"}";
 
-    private static string DefaultErrorBody(int status) {
+    private static string? DefaultErrorBody(int status) {
         if (status == 401) { return WebApp.err401; }
         if (status == 403) { return WebApp.err403; }
         if (status == 404) { return WebApp.err404; }
@@ -31,13 +31,13 @@ public partial class WebApp {
     private string ErrorBody(int status, string code, string msg) {
         if (status >= 400 && status < 520) {
             int idx = status - 400;
-            if (this.customErrorBodies != null && this.customErrorBodies[idx] != null) {
+            if (this.customErrorBodies.Length > idx && this.customErrorBodies[idx] != null && this.customErrorBodies[idx].Length > 0) {
                 return this.customErrorBodies[idx];
             }
             if (status == 500 && msg == "handler produced no response") {
                 return WebApp.err500noResp;
             }
-            string defBody = WebApp.DefaultErrorBody(status);
+            string? defBody = WebApp.DefaultErrorBody(status);
             if (defBody != null && (msg.Length == 0 || status != 429 || msg == "request already in progress")) {
                 return defBody;
             }
@@ -52,10 +52,10 @@ public partial class WebApp {
         ctx.BuildResponseDirect(keepAlive);
     }
 
-    private Route MatchRequest(HttpContext ctx) {
-        RequestTrace trace = ctx.Trace;
+    private Route? MatchRequest(HttpContext ctx) {
+        RequestTrace? trace = ctx.Trace;
         int stage = trace != null ? trace.Begin("match_route") : -1;
-        Route route = this.router.Match(ctx);
+        Route? route = this.router.Match(ctx);
         if (trace != null) {
             trace.End(stage);
             trace.Identify(ctx.Method(), route);
@@ -63,17 +63,18 @@ public partial class WebApp {
         return route;
     }
 
-    private bool CanGateSync(HttpContext ctx, Route route) {
+    private bool CanGateSync(HttpContext ctx, Route? route) {
         if (route == null || !route.NeedsAuth()) { return true; }
         if (ctx.Uid().Length == 0) { return true; }
-        if (this.syncPermissionResolver != null) {
+        SyncPermissionFn? syncPerm = this.syncPermissionResolver;
+        if (syncPerm != null) {
             bool _allowed = false;
-            return this.syncPermissionResolver(ctx.Uid(), route.Action(), out _allowed);
+            return syncPerm(ctx.Uid(), route.Action(), out _allowed);
         }
         return this.scopedPermissionResolver == null && this.permissionResolver == null;
     }
 
-    private bool TryResolveGatePermSync(HttpContext ctx, Route route, out bool hasDecision, out bool allowed) {
+    private bool TryResolveGatePermSync(HttpContext ctx, Route? route, out bool hasDecision, out bool allowed) {
         hasDecision = false;
         allowed = true;
         if (route == null || !route.NeedsAuth() || ctx.Uid().Length == 0) {
@@ -81,8 +82,9 @@ public partial class WebApp {
             allowed = true;
             return true;
         }
-        if (this.syncPermissionResolver != null) {
-            if (this.syncPermissionResolver(ctx.Uid(), route.Action(), out allowed)) {
+        SyncPermissionFn? syncPerm = this.syncPermissionResolver;
+        if (syncPerm != null) {
+            if (syncPerm(ctx.Uid(), route.Action(), out allowed)) {
                 hasDecision = true;
                 return true;
             }
@@ -99,7 +101,7 @@ public partial class WebApp {
     private long FinalizeDispatchedRoute(HttpContext ctx, int rIdx, long startUs,
                                          bool keepAlive, int handlerStage, bool errLogged,
                                          bool buildWire = true) {
-        RequestTrace trace = ctx.Trace;
+        RequestTrace? trace = ctx.Trace;
         if (!ctx.Ended()) {
             if (trace != null) { trace.Fail(handlerStage, "no_response"); }
             try { Console.WriteLine("[WebApp ERROR] handler produced no response"); } catch { /* best-effort: ignore non-fatal log/telemetry write failure */ }
@@ -121,25 +123,26 @@ public partial class WebApp {
         return endUs;
     }
 
-    private void CompleteDispatchMetrics(HttpContext ctx, RequestTrace trace,
+    private void CompleteDispatchMetrics(HttpContext ctx, RequestTrace? trace,
                                          long startUs, int dispatchStage, long endUs) {
         long tid = Thread.CurrentId();
         long _n = this.totalRequestsShards[(int)(((tid ^ (tid >> 4) ^ (tid >> 8)) * 2654435761L) & 15)].Increment();
-        if (startUs <= 0 && trace == null && this.metrics == null && !this.hooks.HasAfterHooks()) {
+        ServerMetrics? m = this.metrics;
+        if (startUs <= 0 && trace == null && m == null && !this.hooks.HasAfterHooks()) {
             return;
         }
         long dispatchEndUs = endUs > 0 ? endUs : Stopwatch.GetMicroseconds();
         long elapsedUs = startUs > 0 ? (dispatchEndUs - startUs) : 0L;
         if (trace != null) { trace.EndAt(dispatchStage, dispatchEndUs); }
-        if (this.metrics != null) {
+        if (m != null) {
             if (ctx.MetricsExcluded()) {
-                this.metrics.StreamClosed(ctx.Frames(), ctx.FrameBytes());
+                m.StreamClosed(ctx.Frames(), ctx.FrameBytes());
             } else {
                 long sec = dispatchEndUs / 1000000;
                 if (ctx.RoutePattern().Length == 0) {
-                    this.metrics.RecordUnmatchedAt(ctx.GetStatus(), elapsedUs, sec);
+                    m.RecordUnmatchedAt(ctx.GetStatus(), elapsedUs, sec);
                 } else {
-                    this.metrics.RecordRouteAt(ctx.RouteSlot(), ctx.Method(),
+                    m.RecordRouteAt(ctx.RouteSlot(), ctx.Method(),
                         ctx.RoutePattern(), ctx.GetStatus(), elapsedUs, sec);
                 }
             }
@@ -151,43 +154,46 @@ public partial class WebApp {
         }
     }
 
-    private LockLease AcquireRouteLock(HttpContext ctx, Route route, RequestTrace trace,
-                                       bool keepAlive, out bool blocked) {
+    private LockLease? AcquireRouteLock(HttpContext ctx, Route? route, RequestTrace? trace,
+                                        bool keepAlive, out bool blocked) {
         blocked = false;
-        if (route == null || route.LockScope().Length == 0 || Route.defaultLockAcquire == null) {
+        WebLockAcquireFn? acq = Route.defaultLockAcquire;
+        if (route == null || route.LockScope().Length == 0 || acq == null) {
             return null;
         }
-        LockLease lockLease = Route.defaultLockAcquire(this, ctx, route, trace, keepAlive);
+        LockLease? lockLease = acq(this, ctx, route, trace, keepAlive);
         if (lockLease == null) { blocked = true; }
         return lockLease;
     }
 
-    internal static LockLease TryAcquireRouteLock(WebApp app, HttpContext ctx, Route route,
-                                                  RequestTrace trace, bool keepAlive) {
+    internal static LockLease? TryAcquireRouteLock(WebApp app, HttpContext ctx, Route? route,
+                                                   RequestTrace? trace, bool keepAlive) {
+        if (route == null) { return null; }
         string principal = ctx.Uid();
         if (principal.Length == 0) { principal = ctx.ClientIp(); }
         if (principal.Length == 0) { principal = "_unknown_"; }
         int lockStage = trace != null ? trace.Begin("request_lock") : -1;
-        long ttlMs = route != null && route.LockTtlMs() > 0 ? (long)route.LockTtlMs() : 0L;
+        long ttlMs = route.LockTtlMs() > 0 ? (long)route.LockTtlMs() : 0L;
         long remainingMs = 0L;
-        LockLease lockLease = null;
+        LockLease lockLease;
         bool ok = app.Locks().TryAcquireKey(LockManager.KeyFor(route, principal), ttlMs, out remainingMs, out lockLease);
         if (trace != null) { trace.End(lockStage); }
-        if (!ok || lockLease == null) {
+        if (!ok) {
             if (trace != null) { trace.Fail(lockStage, "already_in_progress"); }
             long retrySec = remainingMs > 0L ? ((remainingMs + 999L) / 1000L) : 1L;
             if (retrySec < 1L) { retrySec = 1L; }
             ctx.SetHeader("Retry-After", Convert.ToString(retrySec));
             app.WriteError(ctx, 429, "Too Many Requests", "429", "request already in progress", keepAlive);
+            return null;
         }
         return lockLease;
     }
 
-    internal static void ReleaseRouteLock(WebApp app, LockLease lockLease) {
+    internal static void ReleaseRouteLock(WebApp app, LockLease? lockLease) {
         if (lockLease != null) { app.Locks().Release(lockLease); }
     }
 
-    private bool TryEnterConcurrency(HttpContext ctx, Route route, RequestTrace trace,
+    private bool TryEnterConcurrency(HttpContext ctx, Route? route, RequestTrace? trace,
                                      bool keepAlive, out bool appEntered, out bool routeEntered) {
         appEntered = false;
         routeEntered = false;
@@ -216,7 +222,7 @@ public partial class WebApp {
         return true;
     }
 
-    private void LeaveConcurrency(Route route, bool appEntered, bool routeEntered) {
+    private void LeaveConcurrency(Route? route, bool appEntered, bool routeEntered) {
         if (routeEntered && route != null) { route.LeaveConcurrency(); }
         if (appEntered) { this.LeaveAppConcurrency(); }
     }
@@ -224,7 +230,7 @@ public partial class WebApp {
     // 纯同步请求派发快路径（零协程分配、零协程调度切换）：
     // 若门控及处理器均可同步完成则直接完成并构建响应返回 true；
     // 若处理器需要 await 或门控需异步解析则安全回退返回 false（且绝不重复执行 Before 钩子或 syncHandler）。
-    private bool TryDispatchSync(HttpContext ctx, Route route, bool keepAlive,
+    private bool TryDispatchSync(HttpContext ctx, Route? route, bool keepAlive,
                                  bool gatePassed, bool gateRejected,
                                  out bool gateAlreadyPassed, out bool syncHandlerTried,
                                  bool buildWire = true) {
@@ -238,11 +244,12 @@ public partial class WebApp {
             return false;
         }
 
-        RequestTrace trace = ctx.Trace;
-        bool needTiming = trace != null || this.metrics != null || this.router.HasStats() || this.hooks.HasAfterHooks();
+        RequestTrace? trace = ctx.Trace;
+        ServerMetrics? m = this.metrics;
+        bool needTiming = trace != null || m != null || this.router.HasStats() || this.hooks.HasAfterHooks();
         long startUs = needTiming ? Stopwatch.GetMicroseconds() : 0L;
         int dispatchStage = trace != null ? trace.BeginAt("dispatch", startUs, true) : -1;
-        int concShard = this.metrics != null ? this.metrics.EnterShard() : -1;
+        int concShard = m != null ? m.EnterShard() : -1;
         long endUs = 0;
         bool needAsyncFallback = false;
         bool appConcEntered = false;
@@ -254,13 +261,13 @@ public partial class WebApp {
                     proceed = this.DispatchGateSync(ctx, route, keepAlive);
                     if (proceed) { gateAlreadyPassed = true; }
                 }
-                if (proceed && this.TryEnterConcurrency(ctx, route, trace, keepAlive, out appConcEntered, out routeConcEntered)) {
+                if (proceed && route != null && this.TryEnterConcurrency(ctx, route, trace, keepAlive, out appConcEntered, out routeConcEntered)) {
                     bool lockBlocked;
-                    LockLease lockLease = this.AcquireRouteLock(ctx, route, trace, keepAlive, out lockBlocked);
+                    LockLease? lockLease = this.AcquireRouteLock(ctx, route, trace, keepAlive, out lockBlocked);
                     if (!lockBlocked) {
                         int rIdx = route.Idx();
-                        SyncHttpAction syncAction = route.SyncActionHandler();
-                        SyncHttpHandler syncH = route.SyncHandler();
+                        SyncHttpAction? syncAction = route.SyncActionHandler();
+                        SyncHttpHandler? syncH = route.SyncHandler();
                         bool errLogged = false;
                         int handlerStage = trace != null ? trace.Begin("handler") : -1;
                         try {
@@ -268,7 +275,7 @@ public partial class WebApp {
                                 syncAction(ctx);
                             } else {
                                 syncHandlerTried = true;
-                                if (!syncH(ctx)) {
+                                if (syncH == null || !syncH(ctx)) {
                                     needAsyncFallback = true;
                                 }
                             }
@@ -278,8 +285,9 @@ public partial class WebApp {
                             errLogged = this.ApplyRequestFailure(ctx, trace, handlerStage);
                         } finally {
                             if (trace != null) { trace.End(handlerStage); }
-                            if (lockLease != null && Route.defaultLockRelease != null) {
-                                Route.defaultLockRelease(this, lockLease);
+                            WebLockReleaseFn? rel = Route.defaultLockRelease;
+                            if (lockLease != null && rel != null) {
+                                rel(this, lockLease);
                             }
                         }
                         if (!needAsyncFallback) {
@@ -290,7 +298,7 @@ public partial class WebApp {
             }
         } finally {
             this.LeaveConcurrency(route, appConcEntered, routeConcEntered);
-            if (this.metrics != null) { this.metrics.LeaveShard(concShard); }
+            if (m != null) { m.LeaveShard(concShard); }
         }
         if (needAsyncFallback) {
             return false;
@@ -299,14 +307,15 @@ public partial class WebApp {
         return true;
     }
 
-    private async void Dispatch(HttpContext ctx, Route route, bool keepAlive,
+    private async void Dispatch(HttpContext ctx, Route? route, bool keepAlive,
                                 bool gatePassed = false, bool gateRejected = false,
                                 bool skipSync = false, bool buildWire = true) {
-        RequestTrace trace = ctx.Trace;
-        bool needTiming = trace != null || this.metrics != null || this.router.HasStats() || this.hooks.HasAfterHooks();
+        RequestTrace? trace = ctx.Trace;
+        ServerMetrics? m = this.metrics;
+        bool needTiming = trace != null || m != null || this.router.HasStats() || this.hooks.HasAfterHooks();
         long startUs = needTiming ? Stopwatch.GetMicroseconds() : 0L;
         int dispatchStage = trace != null ? trace.BeginAt("dispatch", startUs, true) : -1;
-        int concShard = this.metrics != null ? this.metrics.EnterShard() : -1;
+        int concShard = m != null ? m.EnterShard() : -1;
         long endUs = 0;
         bool appConcEntered = false;
         bool routeConcEntered = false;
@@ -318,14 +327,14 @@ public partial class WebApp {
                         ? this.DispatchGateSync(ctx, route, keepAlive)
                         : await this.DispatchGate(ctx, route, keepAlive);
                 }
-                if (proceed && this.TryEnterConcurrency(ctx, route, trace, keepAlive, out appConcEntered, out routeConcEntered)) {
+                if (proceed && route != null && this.TryEnterConcurrency(ctx, route, trace, keepAlive, out appConcEntered, out routeConcEntered)) {
                     bool lockBlocked;
-                    LockLease lockLease = this.AcquireRouteLock(ctx, route, trace, keepAlive, out lockBlocked);
+                    LockLease? lockLease = this.AcquireRouteLock(ctx, route, trace, keepAlive, out lockBlocked);
                     if (!lockBlocked) {
                         int rIdx = route.Idx();
-                        SyncHttpAction syncAction = route.SyncActionHandler();
-                        SyncHttpHandler syncH = route.SyncHandler();
-                        HttpHandler h = route.Handler();
+                        SyncHttpAction? syncAction = route.SyncActionHandler();
+                        SyncHttpHandler? syncH = route.SyncHandler();
+                        HttpHandler? h = route.Handler();
                         bool errLogged = false;
                         int handlerStage = trace != null ? trace.Begin("handler") : -1;
                         try {
@@ -340,8 +349,9 @@ public partial class WebApp {
                             errLogged = this.ApplyRequestFailure(ctx, trace, handlerStage);
                         } finally {
                             if (trace != null) { trace.End(handlerStage); }
-                            if (lockLease != null && Route.defaultLockRelease != null) {
-                                Route.defaultLockRelease(this, lockLease);
+                            WebLockReleaseFn? rel = Route.defaultLockRelease;
+                            if (lockLease != null && rel != null) {
+                                rel(this, lockLease);
                             }
                         }
                         endUs = this.FinalizeDispatchedRoute(ctx, rIdx, startUs, keepAlive, handlerStage, errLogged, buildWire);
@@ -350,13 +360,13 @@ public partial class WebApp {
             }
         } finally {
             this.LeaveConcurrency(route, appConcEntered, routeConcEntered);
-            if (this.metrics != null) { this.metrics.LeaveShard(concShard); }
+            if (m != null) { m.LeaveShard(concShard); }
         }
         this.CompleteDispatchMetrics(ctx, trace, startUs, dispatchStage, endUs);
     }
 
-    private bool FinishPrepareRequest(HttpContext ctx, Route route, string uid,
-                                      RequestTrace trace, int stage) {
+    private bool FinishPrepareRequest(HttpContext ctx, Route? route, string uid,
+                                      RequestTrace? trace, int stage) {
         ctx.SetUid(uid);
         if (trace != null) {
             trace.End(stage);
@@ -373,8 +383,8 @@ public partial class WebApp {
         return !limited;
     }
 
-    private bool TryPrepareRequestSync(HttpContext ctx, Route route, out bool admitted) {
-        RequestTrace trace = ctx.Trace;
+    private bool TryPrepareRequestSync(HttpContext ctx, Route? route, out bool admitted) {
+        RequestTrace? trace = ctx.Trace;
         int stage = trace != null ? trace.Begin("authenticate") : -1;
         try {
             string uid = "";
@@ -398,8 +408,8 @@ public partial class WebApp {
         }
     }
 
-    private async bool PrepareRequest(HttpContext ctx, Route route) {
-        RequestTrace trace = ctx.Trace;
+    private async bool PrepareRequest(HttpContext ctx, Route? route) {
+        RequestTrace? trace = ctx.Trace;
         int stage = trace != null ? trace.Begin("authenticate") : -1;
         try {
             string uid = "";
@@ -416,14 +426,14 @@ public partial class WebApp {
         }
     }
 
-    private bool LimitExceeded(HttpContext ctx, Route route, string uid) {
+    private bool LimitExceeded(HttpContext ctx, Route? route, string uid) {
         if (this.globalLimit <= 0 && (route == null || route.RateLimit() <= 0)) { return false; }
-        WebRateCheckFn fn = this.rateCheckFn != null ? this.rateCheckFn : Route.defaultRateCheck;
+        WebRateCheckFn? fn = this.rateCheckFn != null ? this.rateCheckFn : Route.defaultRateCheck;
         if (fn == null) { return false; }
         return fn(this, ctx, route, uid);
     }
 
-    internal static bool CheckRouteRateLimit(WebApp app, HttpContext ctx, Route route, string uid) {
+    internal static bool CheckRouteRateLimit(WebApp app, HttpContext ctx, Route? route, string uid) {
         string principal = uid;
         if (principal.Length == 0) { principal = ctx.ClientIp(); }
         if (principal.Length == 0) { principal = "_unknown_"; }
@@ -457,7 +467,7 @@ public partial class WebApp {
         return path;
     }
 
-    private bool GateCheckPrefix(HttpContext ctx, Route route, bool keepAlive) {
+    private bool GateCheckPrefix(HttpContext ctx, Route? route, bool keepAlive) {
         if (!this.hooks.RunBefore(ctx)) {
             ctx.BuildResponseDirect(keepAlive);
             return false;
@@ -483,8 +493,8 @@ public partial class WebApp {
         return true;
     }
 
-    private bool DispatchGateSync(HttpContext ctx, Route route, bool keepAlive) {
-        RequestTrace trace = ctx.Trace;
+    private bool DispatchGateSync(HttpContext ctx, Route? route, bool keepAlive) {
+        RequestTrace? trace = ctx.Trace;
         int stage = trace != null ? trace.Begin("dispatch_gate") : -1;
         try {
             if (!this.GateCheckPrefix(ctx, route, keepAlive)) { return false; }
@@ -508,12 +518,12 @@ public partial class WebApp {
         return false;
     }
 
-    private async bool DispatchGate(HttpContext ctx, Route route, bool keepAlive) {
-        RequestTrace trace = ctx.Trace;
+    private async bool DispatchGate(HttpContext ctx, Route? route, bool keepAlive) {
+        RequestTrace? trace = ctx.Trace;
         int stage = trace != null ? trace.Begin("dispatch_gate") : -1;
         try {
             if (!this.GateCheckPrefix(ctx, route, keepAlive)) { return false; }
-            if (route.NeedsAuth()) {
+            if (route != null && route.NeedsAuth()) {
                 if (!await this.Allow(ctx.Uid(), route.Action())) {
                     this.WriteError(ctx, 403, "Forbidden", "403", "insufficient permission", keepAlive);
                     return false;
@@ -534,9 +544,10 @@ public partial class WebApp {
     // Diagnostics run on the exception path too. A failing sink must not
     // replace the original exception or skip construction of the response.
     private void RecordRequestError(HttpContext ctx, string detail) {
-        if (this.metrics == null) { return; }
+        ServerMetrics? m = this.metrics;
+        if (m == null) { return; }
         try {
-            this.metrics.RecordError((long)WebApp.NowSeconds(),
+            m.RecordError((long)WebApp.NowSeconds(),
                 ctx.Method() + " " + ctx.RoutePattern(), detail);
         } catch {
             try { Console.ErrorWriteLine("[WebApp] failed to record request error"); } catch { /* best-effort: ignore non-fatal transport send/flush failure */ }
@@ -544,7 +555,7 @@ public partial class WebApp {
     }
 
     // Only fixed classifications and a numeric trace id may leave the request boundary.
-    internal static void ReportFailure(RequestTrace trace, string source, string code) {
+    internal static void ReportFailure(RequestTrace? trace, string source, string code) {
         long id = 0L;
         if (trace != null) { try { id = trace.Id(); } catch { /* best-effort: isolate optional callback/listener failure */ } }
         if (!ExceptionManager.Report(source, new Exception(code), id)) {
@@ -552,8 +563,8 @@ public partial class WebApp {
         }
     }
 
-    private bool ApplyRequestFailure(HttpContext ctx, RequestTrace trace, int stage,
-                                     Exception failure = null, bool endStage = false) {
+    private bool ApplyRequestFailure(HttpContext ctx, RequestTrace? trace, int stage,
+                                     Exception? failure = null, bool endStage = false) {
         string code = failure == null ? "NonException" : WebApp.RequestFailureCode(failure);
         if (trace != null) {
             try { trace.Fail(stage, code); } catch { /* best-effort: isolate optional callback/listener failure */ }
@@ -598,28 +609,32 @@ public partial class WebApp {
         return await this.Allow(uid, action, null);
     }
 
-    internal async bool Allow(string uid, string action, object scope) {
-        if (this.scopedPermissionResolver != null) {
-            return await this.scopedPermissionResolver(uid, action, scope);
+    internal async bool Allow(string uid, string action, object? scope) {
+        ScopedPermissionFn? scopedFn = this.scopedPermissionResolver;
+        if (scopedFn != null) {
+            return await scopedFn(uid, action, scope);
         }
-        if (this.permissionResolver != null) {
-            return await this.permissionResolver(uid, action);
+        PermissionFn? permFn = this.permissionResolver;
+        if (permFn != null) {
+            return await permFn(uid, action);
         }
         return uid.Length > 0;
     }
 
     private bool TryAuthUserSync(HttpContext ctx, out string uid) {
+        AuthFn? authFn = this.authResolver;
+        ISessionStorage? sess = this.sessionStorage;
         if (this.authHeader.Length > 0) {
             string auth = ctx.Header(this.authHeader);
             if (auth != null && auth.Length > 0
                 && (this.authScheme.Length == 0 || auth.StartsWith(this.authScheme))) {
-                if (this.authResolver != null) { uid = ""; return false; }
+                if (authFn != null) { uid = ""; return false; }
                 string token = this.authScheme.Length > 0
                     ? auth.Substring(this.authScheme.Length)
                     : auth;
-                if (this.sessionStorage != null) {
+                if (sess != null) {
                     int nowSec = (int)(DateTime.GetCurrentUnixMilliseconds() / 1000L);
-                    uid = this.sessionStorage.UserOf(token, nowSec);
+                    uid = sess.UserOf(token, nowSec);
                 } else {
                     uid = "";
                 }
@@ -629,10 +644,10 @@ public partial class WebApp {
         if (this.sessionCookie.Length > 0) {
             string cookie = ctx.Cookie(this.sessionCookie);
             if (cookie.Length > 0) {
-                if (this.authResolver != null) { uid = ""; return false; }
-                if (this.sessionStorage != null) {
+                if (authFn != null) { uid = ""; return false; }
+                if (sess != null) {
                     int nowSec = (int)(DateTime.GetCurrentUnixMilliseconds() / 1000L);
-                    uid = this.sessionStorage.UserOf(cookie, nowSec);
+                    uid = sess.UserOf(cookie, nowSec);
                 } else {
                     uid = "";
                 }
@@ -644,6 +659,8 @@ public partial class WebApp {
     }
 
     private async string AuthUser(HttpContext ctx) {
+        AuthFn? authFn = this.authResolver;
+        ISessionStorage? sess = this.sessionStorage;
         if (this.authHeader.Length > 0) {
             string auth = ctx.Header(this.authHeader);
             if (auth != null && auth.Length > 0
@@ -651,10 +668,10 @@ public partial class WebApp {
                 string token = this.authScheme.Length > 0
                     ? auth.Substring(this.authScheme.Length)
                     : auth;
-                if (this.authResolver != null) { return await this.authResolver(token); }
-                if (this.sessionStorage != null) {
+                if (authFn != null) { return await authFn(token); }
+                if (sess != null) {
                     int nowSec = (int)(DateTime.GetCurrentUnixMilliseconds() / 1000L);
-                    return this.sessionStorage.UserOf(token, nowSec);
+                    return sess.UserOf(token, nowSec);
                 }
                 return "";
             }
@@ -662,10 +679,10 @@ public partial class WebApp {
         if (this.sessionCookie.Length > 0) {
             string cookie = ctx.Cookie(this.sessionCookie);
             if (cookie.Length > 0) {
-                if (this.authResolver != null) { return await this.authResolver(cookie); }
-                if (this.sessionStorage != null) {
+                if (authFn != null) { return await authFn(cookie); }
+                if (sess != null) {
                     int nowSec = (int)(DateTime.GetCurrentUnixMilliseconds() / 1000L);
-                    return this.sessionStorage.UserOf(cookie, nowSec);
+                    return sess.UserOf(cookie, nowSec);
                 }
                 return "";
             }

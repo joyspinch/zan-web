@@ -15,30 +15,32 @@ public class WebWs {
     private static string originLock = "Zan.Web.WebWs.originLock";
     // 跨域部署的升级白名单：同源之外还允许发起 WS 握手的 Origin
     // （原样串比较）。应用在装配期经 <see cref="AllowOrigin"/> 登记。
-    private static List<string> extraOrigins;
-    private static string[] extraOriginsSnapshot;
+    private static List<string>? extraOrigins = null;
+    private static string[] extraOriginsSnapshot = new string[0];
 
     // 登记一个允许升级的跨域 Origin（如 "https://app.example.com"，
     // 与 CORS allowOrigin 同形）。同源本身始终放行，无需登记。
     public static void AllowOrigin(string origin) {
         if (origin == null || origin.Length == 0) { return; }
         lock (WebWs.originLock) {
-            if (WebWs.extraOrigins == null) {
-                WebWs.extraOrigins = new List<string>();
+            List<string>? list = WebWs.extraOrigins;
+            if (list == null) {
+                list = new List<string>();
+                WebWs.extraOrigins = list;
             }
-            WebWs.extraOrigins.Add(origin);
-            int n = WebWs.extraOrigins.Count;
+            list.Add(origin);
+            int n = list.Count;
             string[] snap = new string[n];
             for (int i = 0; i < n; i = i + 1) {
-                snap[i] = WebWs.extraOrigins[i];
+                snap[i] = list[i];
             }
             WebWs.extraOriginsSnapshot = snap;
         }
     }
 
     // 极简升级并将连接自动登记到集群枢纽 WsHub（绑定业务 uid）
-    public static async WsSession Upgrade(HttpContext ctx, string uid) {
-        WsSession ws = await WebWs.Upgrade(ctx);
+    public static async WsSession? Upgrade(HttpContext ctx, string uid) {
+        WsSession? ws = await WebWs.Upgrade(ctx);
         if (ws != null && uid != null && uid.Length > 0) {
             WsHub.Default().Register(uid, ws);
         }
@@ -46,7 +48,7 @@ public class WebWs {
     }
 
     // pushes.
-    public static async WsSession Upgrade(HttpContext ctx) {
+    public static async WsSession? Upgrade(HttpContext ctx) {
         if (ctx == null || ctx.Hijacked() || ctx.Ended() || !WsHandshake.Valid(ctx.Request())) { return null; }
         if (!WebWs.OriginOk(ctx)) {
             ctx.Status(403, "Forbidden");
@@ -61,7 +63,9 @@ public class WebWs {
         sb.Append("Sec-WebSocket-Accept: ");
         sb.Append(Encoding.WebSocketAccept(key));
         sb.Append("\r\n\r\n");
-        if (ctx.Conn() == null && ctx.Tls() == null) { return null; }
+        TcpClient? tcpConn = ctx.Conn();
+        Zan.Net.Tls.TlsStream? tlsConn = ctx.Tls();
+        if (tcpConn == null && tlsConn == null) { return null; }
         bool ok = await ctx.SendAllTcp(sb.ToString());
         if (!ok) {
             ctx.Hijack();
@@ -71,21 +75,23 @@ public class WebWs {
         ctx.Hijack();
         ctx.MarkEnded();
         ServerMetrics.Global().StreamOpened();
-        WsReader reader = ctx.Tls() != null
-            ? WsReader.WrapTls(ctx.Tls())
-            : new WsReader(ctx.Conn().Sock());
-        if (ctx.Framer() != null) {
-            int pending = ctx.Framer().Pending();
+        WsReader reader = tlsConn != null
+            ? WsReader.WrapTls(tlsConn)
+            : new WsReader(tcpConn != null ? tcpConn.Sock() : 0);
+        Zan.Net.Http.HttpFramer? framer = ctx.Framer();
+        if (framer != null) {
+            int pending = framer.Pending();
             if (pending > 0) {
-                reader.Prime(ctx.Framer().Slice(0, pending), pending);
+                reader.Prime(framer.Slice(0, pending), pending);
             }
         }
         WsWriter writer = new WsWriter();
         WsAssembler asm = new WsAssembler(reader.MaxLen());
-        if (ctx.Tls() != null) {
-            return new WsSession(ctx.Tls(), reader, writer, asm, ctx);
+        if (tlsConn != null) {
+            return new WsSession(tlsConn, reader, writer, asm, ctx);
         }
-        return new WsSession(ctx.Conn(), reader, writer, asm, ctx);
+        if (tcpConn == null) { return null; }
+        return new WsSession(tcpConn, reader, writer, asm, ctx);
     }
 
     // 升级前的跨站闸：语义与 <see cref="Csrf.OriginCheck"/> 对齐——
@@ -99,14 +105,13 @@ public class WebWs {
         string origin = ctx.Header("Origin");
         if (origin.Length == 0) { return true; }
         if (Csrf.SameAuthorityForScheme(origin, ctx.Header("Host"), ctx.IsSecure())) { return true; }
-        if (ctx.App() != null && ctx.App().HasWsOrigin(origin)) {
+        WebApp? app = ctx.App();
+        if (app != null && app.HasWsOrigin(origin)) {
             return true;
         }
         string[] snap = WebWs.extraOriginsSnapshot;
-        if (snap != null) {
-            for (int i = 0; i < snap.Length; i = i + 1) {
-                if (snap[i] == origin) { return true; }
-            }
+        for (int i = 0; i < snap.Length; i = i + 1) {
+            if (snap[i] == origin) { return true; }
         }
         return false;
     }

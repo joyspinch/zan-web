@@ -13,14 +13,15 @@ namespace Zan.Web;
 // WebApp 传输层接入与 HTTP/1.1 / HTTP/2 / TLS 连接循环部分（零拷贝请求解析 + 连接级复用）。
 public partial class WebApp {
     internal static async void ServeSock(nint clientSock) {
-        WebApp app = active;
+        WebApp? app = active;
         if (app == null) { Socket.Close(clientSock); return; }
         if (!app.TryReserveConnection()) {
             await app.RejectOverCapacity(clientSock);
             return;
         }
-        if (app.tlsAcceptFn != null) {
-            await app.tlsAcceptFn(app, clientSock);
+        WebTlsAcceptFn? acceptTls = app.tlsAcceptFn;
+        if (acceptTls != null) {
+            await acceptTls(app, clientSock);
         } else {
             await app.ServeReservedConnection(clientSock);
         }
@@ -65,19 +66,22 @@ public partial class WebApp {
     }
 
     private async void ServeReservedTlsConnection(nint clientSock) {
-        TlsStream stream = null;
-        HttpDeadlineToken watch = null;
-        HttpFramer framer = null;
+        TlsStream? stream = null;
+        HttpDeadlineToken? watch = null;
+        HttpFramer? framer = null;
         try {
+            TlsContext? tlsCtx = this.tls;
+            if (tlsCtx == null) { return; }
             Socket.SetNoDelay(clientSock);
-            stream = await TlsStream.AcceptAsync(this.tls, clientSock, this.requestTimeoutMs);
+            stream = await TlsStream.AcceptAsync(tlsCtx, clientSock, this.requestTimeoutMs);
             if (stream == null) { return; }
             watch = HttpDeadline.Arm(clientSock, this.requestTimeoutMs);
-            framer = HttpFramerTls.Create(stream);
+            HttpFramer fr = HttpFramerTls.Create(stream);
+            framer = fr;
             Http1Writer writer = HttpFramerTls.CreateWriter(stream);
             string remoteIp = Socket.RemoteIp(clientSock);
             TlsHttpTransport transport = new TlsHttpTransport(this, stream, remoteIp);
-            await this.ServeHttp1(framer, writer, remoteIp, watch, null, transport.Attach, transport.UpgradeH2);
+            await this.ServeHttp1(fr, writer, remoteIp, watch, null, transport.Attach, transport.UpgradeH2);
         } finally {
             if (watch != null) { HttpDeadline.Disarm(watch); }
             if (framer != null) { framer.Dispose(); }
@@ -92,14 +96,16 @@ public partial class WebApp {
     }
 
     internal bool TryHandleHttp2RequestSync(HttpRequest req, string remoteIp, HttpContext ctx, HttpResponse reuseResp, out HttpResponse resp) {
-        resp = null;
+        resp = reuseResp;
         if (req.StreamHeadersUs != 0 && this.startTraceFn != null) { return false; }
         try {
-            if (this.forwardedEnabledFn != null && this.forwardedEnabledFn()) {
-                ctx.SetClientIp(this.forwardedResolveFn(ctx));
+            WebBoolFn? fwdEn = this.forwardedEnabledFn;
+            WebResolveIpFn? fwdRes = this.forwardedResolveFn;
+            if (fwdEn != null && fwdRes != null && fwdEn()) {
+                ctx.SetClientIp(fwdRes(ctx));
             }
             ctx.Trace = null;
-            Route route = this.MatchRequest(ctx);
+            Route? route = this.MatchRequest(ctx);
             bool admitted;
             if (!this.TryPrepareRequestSync(ctx, route, out admitted)) {
                 return false;
@@ -117,14 +123,15 @@ public partial class WebApp {
                 return false;
             }
             Worker.BumpStat();
-            HttpResponse r = reuseResp != null ? reuseResp : new HttpResponse();
+            HttpResponse r = reuseResp;
             r.statusCode = ctx.GetStatus();
             r.statusText = ctx.StatusText();
             r.contentType = ctx.ContentType();
             if (r.headers.Count > 0) { r.headers.Clear(); }
-            if (ctx.Headers() != null) {
-                for (int i = 0; i < ctx.Headers().Count; i = i + 1) {
-                    r.headers.Add(ctx.Headers()[i]);
+            List<string>? hdrs = ctx.Headers();
+            if (hdrs != null) {
+                for (int i = 0; i < hdrs.Count; i = i + 1) {
+                    r.headers.Add(hdrs[i]);
                 }
             }
             if (ctx.IsBinary()) {
@@ -141,14 +148,15 @@ public partial class WebApp {
             return true;
         } finally {
             if (ctx.UploadPath().Length > 0) { ctx.CleanupUpload(); }
-            if (ctx.responseSb != null || ctx.responseBuf != null) { ctx.ReleaseResponseBuf(); }
+            if (ctx.responseSb != null || ctx.hasResponseBuf) { ctx.ReleaseResponseBuf(); }
         }
     }
 
-    internal async HttpResponse HandleHttp2Request(HttpRequest req, string remoteIp = "127.0.0.1", HttpContext pooledCtx = null) {
-        RequestTrace trace = null;
-        if (req.StreamHeadersUs != 0 && this.startTraceFn != null) {
-            trace = this.startTraceFn(this, "HTTP/2", req.StreamHeadersUs);
+    internal async HttpResponse HandleHttp2Request(HttpRequest req, string remoteIp = "127.0.0.1", HttpContext? pooledCtx = null) {
+        RequestTrace? trace = null;
+        WebStartTraceFn? stFn = this.startTraceFn;
+        if (req.StreamHeadersUs != 0 && stFn != null) {
+            trace = stFn(this, "HTTP/2", req.StreamHeadersUs);
         }
         if (trace != null) {
             trace.BindStreamCompletion(req);
@@ -157,19 +165,21 @@ public partial class WebApp {
         }
         bool resources = trace != null && this.profileRequestResources
             && trace.BeginResources(this.profileRequestExecution, this.profileRequestStages);
-        HttpContext ctx = pooledCtx;
+        HttpContext? ctx = pooledCtx;
         try {
             if (ctx == null) {
                 ctx = new HttpContext(req, remoteIp, true);
                 ctx.SetApp(this);
                 ctx.MarkTransportSecure();
             }
-            if (this.forwardedEnabledFn != null && this.forwardedEnabledFn()) {
-                ctx.SetClientIp(this.forwardedResolveFn(ctx));
+            WebBoolFn? fwdEn = this.forwardedEnabledFn;
+            WebResolveIpFn? fwdRes = this.forwardedResolveFn;
+            if (fwdEn != null && fwdRes != null && fwdEn()) {
+                ctx.SetClientIp(fwdRes(ctx));
             }
             if (trace != null) { trace.AttachTo(ctx); }
             else { ctx.Trace = null; }
-            Route route = this.MatchRequest(ctx);
+            Route? route = this.MatchRequest(ctx);
             bool admitted;
             if (!this.TryPrepareRequestSync(ctx, route, out admitted)) {
                 admitted = await this.PrepareRequest(ctx, route);
@@ -194,9 +204,10 @@ public partial class WebApp {
             resp.statusCode = ctx.GetStatus();
             resp.statusText = ctx.StatusText();
             resp.contentType = ctx.ContentType();
-            if (ctx.Headers() != null) {
-                for (int i = 0; i < ctx.Headers().Count; i = i + 1) {
-                    resp.headers.Add(ctx.Headers()[i]);
+            List<string>? hdrs = ctx.Headers();
+            if (hdrs != null) {
+                for (int i = 0; i < hdrs.Count; i = i + 1) {
+                    resp.headers.Add(hdrs[i]);
                 }
             }
             if (ctx.IsBinary()) {
@@ -214,7 +225,7 @@ public partial class WebApp {
                 ctx.ReleaseResponseBuf();
                 if (pooledCtx == null) { ctx.Dispose(); }
             }
-            if (resources) { trace.EndResources(); }
+            if (resources && trace != null) { trace.EndResources(); }
         }
     }
 
@@ -225,16 +236,17 @@ public partial class WebApp {
 
     private async void ServeReservedConnection(nint clientSock) {
         TcpClient client = TcpClient.FromSocket(clientSock);
-        HttpFramer framer = null;
-        HttpDeadlineToken watch = null;
+        HttpFramer? framer = null;
+        HttpDeadlineToken? watch = null;
         try {
             client.EnsureNonBlocking();
             Socket.SetNoDelay(clientSock);
-            framer = HttpFramer.Create(clientSock);
+            HttpFramer fr = HttpFramer.Create(clientSock);
+            framer = fr;
             watch = HttpDeadline.Arm(clientSock, this.requestTimeoutMs);
             Http1Writer writer = new Http1Writer(client.SendViewAsync, 0, clientSock);
             string remoteIp = Socket.RemoteIp(clientSock);
-            await this.ServeHttp1(framer, writer, remoteIp, watch, client, null, null);
+            await this.ServeHttp1(fr, writer, remoteIp, watch, client, null, null);
         } finally {
             if (watch != null) { HttpDeadline.Disarm(watch); }
             if (framer != null) { framer.Dispose(); }
@@ -244,27 +256,32 @@ public partial class WebApp {
     }
 
     private async void ServeHttp1(HttpFramer framer, Http1Writer writer, string remoteIp,
-                                  HttpDeadlineToken watch, TcpClient client,
-                                  WebAttachContextFn attachTransport, WebH2ServeFn h2Upgrade) {
+                                  HttpDeadlineToken? watch, TcpClient? client,
+                                  WebAttachContextFn? attachTransport, WebH2ServeFn? h2Upgrade) {
         HttpRequest request = new HttpRequest();
-        HttpContext ctx = null;
+        HttpContext? ctx = null;
         bool keepAlive = true;
         try {
             while (keepAlive) {
-                bool measure = this.startTraceFn != null;
+                WebStartTraceFn? stFn = this.startTraceFn;
+                bool measure = stFn != null;
                 bool stageProfile = measure && this.requestProfiler != null && this.profileRequestStages;
-                RequestTrace trace = null;
+                RequestTrace? trace = null;
                 bool resources = false;
                 int headStage = -1;
-                if (stageProfile) {
-                    trace = this.startTraceFn(this, "HTTP/1", Stopwatch.GetMicroseconds());
-                    resources = trace.BeginResources(this.profileRequestExecution, true);
-                    trace.SetReadLoopCoverage();
-                    int deadlineStage = trace.Begin("request_deadline");
-                    HttpDeadline.Touch(watch, this.requestTimeoutMs);
-                    trace.End(deadlineStage);
-                    headStage = trace.Begin("receive_head");
-                } else {
+                if (stageProfile && stFn != null) {
+                    trace = stFn(this, "HTTP/1", Stopwatch.GetMicroseconds());
+                    if (trace != null) {
+                        resources = trace.BeginResources(this.profileRequestExecution, true);
+                        trace.SetReadLoopCoverage();
+                        int deadlineStage = trace.Begin("request_deadline");
+                        if (watch != null) { HttpDeadline.Touch(watch, this.requestTimeoutMs); }
+                        trace.End(deadlineStage);
+                        headStage = trace.Begin("receive_head");
+                    } else if (watch != null) {
+                        HttpDeadline.Touch(watch, this.requestTimeoutMs);
+                    }
+                } else if (watch != null) {
                     HttpDeadline.Touch(watch, this.requestTimeoutMs);
                 }
 
@@ -279,7 +296,7 @@ public partial class WebApp {
                 }
 
                 if (headerEnd <= 0 && framer.HeadStartUs == 0 && headerEnd != -431) {
-                    if (resources) { trace.EndResources(); }
+                    if (resources && trace != null) { trace.EndResources(); }
                     break;
                 }
                 trace = this.FinalizeHeadTrace(trace, measure, headStage, headerEnd, framer);
@@ -309,7 +326,7 @@ public partial class WebApp {
                 if (h2Upgrade != null && request.method == "PRI" && request.path == "*"
                     && request.version == "HTTP/2.0") {
                     if (resources && trace != null) { trace.EndResources(); resources = false; }
-                    HttpDeadline.Disarm(watch);
+                    if (watch != null) { HttpDeadline.Disarm(watch); }
                     framer.Consume(headerEnd);
                     await h2Upgrade(framer, this.maxBodyBytes, this.requestTimeoutMs, measure);
                     return;
@@ -329,42 +346,47 @@ public partial class WebApp {
                     break;
                 }
 
+                HttpContext curCtx;
                 if (ctx == null) {
-                    ctx = new HttpContext(request, remoteIp, true);
-                    ctx.SetApp(this);
-                    if (attachTransport != null) { attachTransport(ctx); }
-                    else { ctx.Attach(client); }
-                    ctx.SetFramer(framer);
-                    ctx.SetDeadlineSlot(watch, this.requestTimeoutMs);
+                    curCtx = new HttpContext(request, remoteIp, true);
+                    curCtx.SetApp(this);
+                    if (attachTransport != null) { attachTransport(curCtx); }
+                    else { curCtx.Attach(client); }
+                    curCtx.SetFramer(framer);
+                    curCtx.SetDeadlineSlot(watch, this.requestTimeoutMs);
+                    ctx = curCtx;
                 } else {
-                    ctx.ResetForRequest(request, remoteIp);
+                    curCtx = ctx;
+                    curCtx.ResetForRequest(request, remoteIp);
                 }
-                if (trace != null) { trace.AttachTo(ctx); }
-                else { ctx.Trace = null; }
-                if (this.forwardedEnabledFn != null && this.forwardedEnabledFn()) {
-                    ctx.SetClientIp(this.forwardedResolveFn(ctx));
+                if (trace != null) { trace.AttachTo(curCtx); }
+                else { curCtx.Trace = null; }
+                WebBoolFn? fwdEn = this.forwardedEnabledFn;
+                WebResolveIpFn? fwdRes = this.forwardedResolveFn;
+                if (fwdEn != null && fwdRes != null && fwdEn()) {
+                    curCtx.SetClientIp(fwdRes(curCtx));
                 }
 
                 keepAlive = request.keepAlive;
                 string outcome = "aborted";
                 try {
-                    Route route = this.MatchRequest(ctx);
+                    Route? route = this.MatchRequest(curCtx);
                     bool admitted;
-                    if (!this.TryPrepareRequestSync(ctx, route, out admitted)) {
-                        admitted = await this.PrepareRequest(ctx, route);
+                    if (!this.TryPrepareRequestSync(curCtx, route, out admitted)) {
+                        admitted = await this.PrepareRequest(curCtx, route);
                     }
                     if (!admitted) {
                         Worker.BumpStat();
-                        ctx.BuildResponseDirect(false);
+                        curCtx.BuildResponseDirect(false);
                         bool _gateIgn;
                         bool _syncIgn;
-                        if (!this.TryDispatchSync(ctx, route, false, false, true, out _gateIgn, out _syncIgn)) {
-                            await this.Dispatch(ctx, route, false, false, true, _syncIgn);
+                        if (!this.TryDispatchSync(curCtx, route, false, false, true, out _gateIgn, out _syncIgn)) {
+                            await this.Dispatch(curCtx, route, false, false, true, _syncIgn);
                         }
                         outcome = "rejected";
-                        StringView rejWire = ctx.ResponseWireView();
+                        StringView rejWire = curCtx.ResponseWireView();
                         if (rejWire.length > 0) {
-                            int sent = await this.SendWireProfiled(writer, ctx, rejWire, 0, -1);
+                            int sent = await this.SendWireProfiled(writer, curCtx, rejWire, 0, -1);
                             if (sent == rejWire.length) { Worker.BumpSent(); }
                             else { outcome = "send_failed"; }
                         }
@@ -372,25 +394,26 @@ public partial class WebApp {
                     } else {
                         bool gatePassed = false;
                         bool okBody = true;
+                        WebUploadStreamFn? upStream = Route.defaultUploadStream;
                         if (route != null && route.StreamUpload() && request.contentLength > 0
-                            && Route.defaultUploadStream != null) {
-                            bool gateOk = this.CanGateSync(ctx, route)
-                                ? this.DispatchGateSync(ctx, route, false)
-                                : await this.DispatchGate(ctx, route, false);
+                            && upStream != null) {
+                            bool gateOk = this.CanGateSync(curCtx, route)
+                                ? this.DispatchGateSync(curCtx, route, false)
+                                : await this.DispatchGate(curCtx, route, false);
                             if (!gateOk) {
-                                await this.Dispatch(ctx, route, false, true, true);
+                                await this.Dispatch(curCtx, route, false, true, true);
                                 outcome = "rejected";
-                                if (!ctx.MetricsExcluded()) {
-                                    StringView deniedWire = ctx.ResponseWireView();
+                                if (!curCtx.MetricsExcluded()) {
+                                    StringView deniedWire = curCtx.ResponseWireView();
                                     if (deniedWire.length > 0) {
-                                        int denied = await this.SendWireProfiled(writer, ctx, deniedWire, 0, -1);
+                                        int denied = await this.SendWireProfiled(writer, curCtx, deniedWire, 0, -1);
                                         if (denied != deniedWire.length) { outcome = "send_failed"; }
                                     }
                                 }
                                 okBody = false;
                             } else {
                                 gatePassed = true;
-                                okBody = await Route.defaultUploadStream(this, framer, writer, request, ctx, trace, watch);
+                                okBody = await upStream(this, framer, writer, request, curCtx, trace, watch);
                                 if (!okBody) { outcome = "rejected"; }
                             }
                         } else {
@@ -407,7 +430,7 @@ public partial class WebApp {
                                 string statusText = status == 413 ? "Payload Too Large" : "Bad Request";
                                 string message = status == 413 ? "body exceeds limit"
                                     : (bodyStatus < 0 ? "incomplete body" : "malformed request body");
-                                ctx.Status(status, statusText);
+                                curCtx.Status(status, statusText);
                                 string _res = await this.SendSimpleProfiled(writer, trace, status, statusText, message);
                                 outcome = "rejected";
                                 okBody = false;
@@ -416,9 +439,9 @@ public partial class WebApp {
                                 if (request.bodyLength > 0) {
                                     int formStage = trace != null ? trace.Begin("parse_form") : -1;
                                     if (HttpContext.MediaTypeMatches(request.contentType, "multipart/form-data")) {
-                                        HttpContext.ParseMultipartFields(request, ctx);
+                                        HttpContext.ParseMultipartFields(request, curCtx);
                                     } else {
-                                        HttpContext.ParseFormBody(request, ctx);
+                                        HttpContext.ParseFormBody(request, curCtx);
                                     }
                                     if (trace != null) { trace.End(formStage); }
                                 }
@@ -431,14 +454,14 @@ public partial class WebApp {
                             Worker.BumpStat();
                             bool gateAlreadyPassed;
                             bool syncHandlerTried;
-                            if (!this.TryDispatchSync(ctx, route, keepAlive, gatePassed, false, out gateAlreadyPassed, out syncHandlerTried)) {
-                                await this.Dispatch(ctx, route, keepAlive, gateAlreadyPassed, false, syncHandlerTried);
+                            if (!this.TryDispatchSync(curCtx, route, keepAlive, gatePassed, false, out gateAlreadyPassed, out syncHandlerTried)) {
+                                await this.Dispatch(curCtx, route, keepAlive, gateAlreadyPassed, false, syncHandlerTried);
                             }
-                            if (ctx.MetricsExcluded()) {
+                            if (curCtx.MetricsExcluded()) {
                                 outcome = "stream_handled";
                                 keepAlive = false;
                             } else {
-                                StringView wire = ctx.ResponseWireView();
+                                StringView wire = curCtx.ResponseWireView();
                                 bool sendOk = true;
                                 if (wire.length > 0) {
                                     int sent;
@@ -453,7 +476,7 @@ public partial class WebApp {
                                             if (sent != wire.length) { trace.Fail(sendStage, "short_send"); }
                                             trace.End(sendStage);
                                         } else {
-                                            sent = await this.SendWireProfiled(writer, ctx, wire, sent, sendStage);
+                                            sent = await this.SendWireProfiled(writer, curCtx, wire, sent, sendStage);
                                         }
                                     }
                                     if (sent != wire.length) {
@@ -476,8 +499,8 @@ public partial class WebApp {
                 } finally {
                     int cleanupStage = trace != null ? trace.Begin("cleanup") : -1;
                     try {
-                        ctx.CleanupUpload();
-                        ctx.ReleaseResponseBuf();
+                        curCtx.CleanupUpload();
+                        curCtx.ReleaseResponseBuf();
                     } catch (Exception failure) {
                         outcome = "cleanup_exception";
                         if (trace != null) { trace.Fail(cleanupStage, WebApp.RequestFailureCode(failure)); }
@@ -485,7 +508,7 @@ public partial class WebApp {
                     } finally {
                         if (trace != null) {
                             trace.End(cleanupStage);
-                            int status = (outcome != "pipeline_exception" || ctx.Ended()) ? ctx.GetStatus() : 0;
+                            int status = (outcome != "pipeline_exception" || curCtx.Ended()) ? curCtx.GetStatus() : 0;
                             trace.SetOutcome(status, outcome);
                             if (resources) { trace.EndResources(); }
                             trace.FinishPending();
@@ -498,7 +521,7 @@ public partial class WebApp {
         }
     }
 
-    private void RecordHeadFailure(RequestTrace trace, HttpFramer framer,
+    private void RecordHeadFailure(RequestTrace? trace, HttpFramer framer,
                                    int headStage, bool resources, Exception failure) {
         if (trace != null) {
             trace.End(headStage);
@@ -507,22 +530,26 @@ public partial class WebApp {
                 trace.Fail(headStage, WebApp.RequestFailureCode(failure));
                 trace.Finish(0, "receive_failed");
             }
-        } else if (this.recordHeadFailureFn != null && framer.HeadStartUs != 0) {
-            this.recordHeadFailureFn(this, framer, failure);
+        } else {
+            WebRecordHeadFailureFn? rfn = this.recordHeadFailureFn;
+            if (rfn != null && framer.HeadStartUs != 0) {
+                rfn(this, framer, failure);
+            }
         }
     }
 
-    private RequestTrace FinalizeHeadTrace(RequestTrace trace, bool measure, int headStage,
-                                                int headerEnd, HttpFramer framer) {
+    private RequestTrace? FinalizeHeadTrace(RequestTrace? trace, bool measure, int headStage,
+                                            int headerEnd, HttpFramer framer) {
         if (trace != null) {
             trace.End(headStage);
             if (headerEnd <= 0) { trace.Fail(headStage, headerEnd == -431 ? "header_limit" : "incomplete_head"); }
             return trace;
         }
-        if (!measure || this.startTraceFn == null) { return null; }
+        WebStartTraceFn? stFn = this.startTraceFn;
+        if (!measure || stFn == null) { return null; }
         long headersUs = Stopwatch.GetMicroseconds();
         long startUs = framer.HeadStartUs != 0 ? framer.HeadStartUs : headersUs;
-        RequestTrace t = this.startTraceFn(this, "HTTP/1", startUs);
+        RequestTrace? t = stFn(this, "HTTP/1", startUs);
         if (t != null) {
             int stage = t.BeginAt("receive_head", startUs, false);
             t.EndAt(stage, headersUs);
@@ -531,7 +558,7 @@ public partial class WebApp {
         return t;
     }
 
-    private void FinishAbortedHead(RequestTrace trace, bool resources, int status, string outcome) {
+    private void FinishAbortedHead(RequestTrace? trace, bool resources, int status, string outcome) {
         if (trace != null) {
             if (resources) { trace.EndResources(); }
             trace.Finish(status, outcome);
@@ -540,22 +567,26 @@ public partial class WebApp {
 
 
     internal static async bool ReceiveStreamUploadStatic(WebApp app, HttpFramer framer, Http1Writer writer,
-                                                         HttpRequest request, HttpContext ctx, RequestTrace trace,
-                                                         HttpDeadlineToken watch) {
+                                                         HttpRequest request, HttpContext ctx, RequestTrace? trace,
+                                                         HttpDeadlineToken? watch) {
         return await app.ReceiveStreamUpload(framer, writer, request, ctx, trace, watch);
     }
 
     private async bool ReceiveStreamUpload(HttpFramer framer, Http1Writer writer,
-                                           HttpRequest request, HttpContext ctx, RequestTrace trace,
-                                           HttpDeadlineToken watch) {
+                                           HttpRequest request, HttpContext ctx, RequestTrace? trace,
+                                           HttpDeadlineToken? watch) {
         if (request.contentLength > this.maxUploadBytes) {
             ctx.Status(413, "Payload Too Large");
             string _r = await this.SendSimpleProfiled(writer, trace, 413, "Payload Too Large", "upload exceeds limit");
             return false;
         }
-        if (this.uploadSeq == null) { this.uploadSeq = new AtomicInt(0); }
+        AtomicInt? seq = this.uploadSeq;
+        if (seq == null) {
+            seq = new AtomicInt(0);
+            this.uploadSeq = seq;
+        }
         int uploadStage = trace != null ? trace.Begin("spool_upload") : -1;
-        string tmp = await HttpUploadStreamer.StreamToFile(framer, request, this.uploadDir, this.uploadSeq,
+        string tmp = await HttpUploadStreamer.StreamToFile(framer, request, this.uploadDir, seq,
             watch, this.requestTimeoutMs);
         if (trace != null) { trace.End(uploadStage); }
         if (tmp.Length == 0) {
@@ -570,7 +601,7 @@ public partial class WebApp {
     }
 
 
-    private async string SendSimpleProfiled(Http1Writer writer, RequestTrace trace, int status, string reason, string message) {
+    private async string SendSimpleProfiled(Http1Writer writer, RequestTrace? trace, int status, string reason, string message) {
         string response = WebApp.SimpleResponse(status, reason, message);
         int stage = trace != null ? trace.Begin("send") : -1;
         try {
@@ -590,7 +621,7 @@ public partial class WebApp {
 
     private async int SendWireProfiled(Http1Writer writer, HttpContext ctx,
                                        StringView wire, int alreadySent, int stage) {
-        RequestTrace trace = ctx.Trace;
+        RequestTrace? trace = ctx.Trace;
         if (stage < 0 && trace != null) { stage = trace.Begin("send"); }
         try {
             int rem = await writer.SendViewAsync(
@@ -654,17 +685,19 @@ internal class Http2RequestBridge {
     private WebApp app;
     private string remoteIp;
     private List<HttpContext> ctxPool;
-    private HttpContext syncCtx;
-    private HttpResponse syncResp;
+    private HttpContext? syncCtx;
+    private HttpResponse? syncResp;
 
     public Http2RequestBridge(WebApp app, string remoteIp) {
         this.app = app;
         this.remoteIp = remoteIp;
         this.ctxPool = new List<HttpContext>();
+        this.syncCtx = null;
+        this.syncResp = null;
     }
 
     public bool TryHandleSync(HttpRequest req, out HttpResponse resp) {
-        HttpContext ctx = this.syncCtx;
+        HttpContext? ctx = this.syncCtx;
         if (ctx == null) {
             ctx = new HttpContext(req, this.remoteIp, true);
             ctx.SetApp(this.app);
@@ -673,7 +706,7 @@ internal class Http2RequestBridge {
         } else {
             ctx.ResetForRequest(req, this.remoteIp);
         }
-        HttpResponse r = this.syncResp;
+        HttpResponse? r = this.syncResp;
         if (r == null) {
             r = new HttpResponse();
             this.syncResp = r;
@@ -682,7 +715,7 @@ internal class Http2RequestBridge {
     }
 
     public async HttpResponse Handle(HttpRequest req) {
-        HttpContext ctx = null;
+        HttpContext? ctx = null;
         lock (this.ctxPool) {
             int n = this.ctxPool.Count;
             if (n > 0) {
@@ -712,12 +745,14 @@ internal class Http2RequestBridge {
     }
 
     public void Dispose() {
-        if (this.syncResp != null) {
-            this.syncResp.Dispose();
+        HttpResponse? sr = this.syncResp;
+        if (sr != null) {
+            sr.Dispose();
             this.syncResp = null;
         }
-        if (this.syncCtx != null) {
-            this.syncCtx.Dispose();
+        HttpContext? sc = this.syncCtx;
+        if (sc != null) {
+            sc.Dispose();
             this.syncCtx = null;
         }
         lock (this.ctxPool) {

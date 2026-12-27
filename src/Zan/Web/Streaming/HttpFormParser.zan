@@ -320,7 +320,7 @@ public class HttpFormParser {
         int i = 0;
         int n = s.Length;
         int pairCount = 0;
-        Dictionary<string, StringBuilder> arrayAcc = null;
+        Dictionary<string, StringBuilder>? arrayAcc = null;
         while (i < n && pairCount < 4096) {
             int amp = Buffer.IndexOf(s, i, n - i, 38);  // '&'
             int e = amp < 0 ? n : amp;
@@ -339,7 +339,7 @@ public class HttpFormParser {
                 }
                 if (isArr) {
                     if (arrayAcc == null) { arrayAcc = new Dictionary<string, StringBuilder>(); }
-                    StringBuilder sb = null;
+                    StringBuilder sb;
                     if (arrayAcc.TryGetValue(k, out sb) && sb != null) {
                         if (sb.Length > 0) {
                             if (sb.Length < 65536 && v.Length <= 65536 - sb.Length) {
@@ -374,7 +374,7 @@ public class HttpFormParser {
         }
         if (arrayAcc != null) {
             foreach (string key in arrayAcc) {
-                StringBuilder accSb = null;
+                StringBuilder accSb;
                 if (arrayAcc.TryGetValue(key, out accSb) && accSb != null) {
                     into.Set(key, accSb.ToString());
                 }

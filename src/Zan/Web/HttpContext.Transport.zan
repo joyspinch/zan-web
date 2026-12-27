@@ -8,25 +8,26 @@ namespace Zan.Web;
 
 // HttpContext 传输层与流式接管部分（TLS/Socket/Deadline/SSE/WebSocket）。
 public partial class HttpContext {
-    public WebApp App() { return this.app; }
+    public WebApp? App() { return this.app; }
 
     public void ExcludeRequestProfile() {
-        RequestTrace trace = this.Trace;
+        RequestTrace? trace = this.Trace;
         if (trace != null) {
             trace.Discard();
         }
         this.Trace = null;
     }
 
-    public void SetApp(WebApp a) { this.app = a; }
-    public void Attach(TcpClient client) { this.conn = client; }
-    public void AttachTls(TlsStream stream) { this.tlsStream = stream; }
-    public TlsStream Tls() { return this.tlsStream; }
+    public void SetApp(WebApp? a) { this.app = a; }
+    public void Attach(TcpClient? client) { this.conn = client; }
+    public void AttachTls(TlsStream? stream) { this.tlsStream = stream; }
+    public TlsStream? Tls() { return this.tlsStream; }
     public void MarkTransportSecure() { this.transportSecure = true; }
     public bool IsSecure() {
         if (this.tlsStream != null || this.transportSecure) { return true; }
         if (this.request == null || this.request.parseStatus != 0) { return false; }
-        if (this.app != null && this.app.IsTrustedProxy(this.RemoteIp())) {
+        WebApp? a = this.app;
+        if (a != null && a.IsTrustedProxy(this.RemoteIp())) {
             return HttpContext.SingleForwardedProtoIsHttps(this.request.rawHeaders);
         }
         return false;
@@ -82,21 +83,22 @@ public partial class HttpContext {
     }
 
     public nint ClientSock() {
-        if (this.conn == null) { return 0; }
-        return this.conn.Sock();
+        TcpClient? c = this.conn;
+        if (c == null) { return 0; }
+        return c.Sock();
     }
 
-    public HttpDeadlineToken DeadlineSlot() { return this.deadlineSlot; }
+    public HttpDeadlineToken? DeadlineSlot() { return this.deadlineSlot; }
     public int StreamIdleMs() { return this.streamIdleMs; }
-    public HttpFramer Framer() { return this.framer; }
-    public TcpClient Conn() { return this.conn; }
+    public HttpFramer? Framer() { return this.framer; }
+    public TcpClient? Conn() { return this.conn; }
 
-    public void SetDeadlineSlot(HttpDeadlineToken slot, int idleMs) {
+    public void SetDeadlineSlot(HttpDeadlineToken? slot, int idleMs) {
         this.deadlineSlot = slot;
         this.streamIdleMs = idleMs;
     }
 
-    public void SetFramer(HttpFramer framer) { this.framer = framer; }
+    public void SetFramer(HttpFramer? framer) { this.framer = framer; }
 
     public void TouchDeadline(int timeoutMs) {
         if (this.deadlineSlot != null) {
@@ -115,15 +117,16 @@ public partial class HttpContext {
     }
 
     private System.Threading.AsyncLock EnsureStreamWriteLock() {
-        System.Threading.AsyncLock wl = this.streamWriteLock;
+        System.Threading.AsyncLock? wl = this.streamWriteLock;
         if (wl != null) { return wl; }
         lock (this) {
-            if (this.streamWriteLock == null) {
-                this.streamWriteLock = new System.Threading.AsyncLock();
+            System.Threading.AsyncLock? cur = this.streamWriteLock;
+            if (cur == null) {
+                cur = new System.Threading.AsyncLock();
+                this.streamWriteLock = cur;
             }
-            wl = this.streamWriteLock;
+            return cur;
         }
-        return wl;
     }
 
     public void RecordFrame(long bytes) {

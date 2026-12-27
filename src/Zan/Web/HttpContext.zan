@@ -11,71 +11,76 @@ namespace Zan.Web;
 
 // 统一请求上下文核心：承载请求元数据、参数解析与安全过滤输入。
 public partial class HttpContext : IDisposable {
-    private WebApp app;
-    public RequestTrace Trace { get; internal set; }
+    private static byte[] emptyBytes = new byte[0];
+    private WebApp? app;
+    public RequestTrace? Trace { get; internal set; }
     private HttpRequest request;
-    private string method;
-    private string path;
-    private string remoteIp;
-    private string clientIp;
-    private StrMap routeParams;
-    private StrMap query;
+    private string method = "";
+    private string path = "";
+    private string remoteIp = "";
+    private string clientIp = "";
+    private StrMap? routeParams;
+    private StrMap? query;
     private bool queryParsed;
-    private StrMap form;
+    private StrMap? form;
     // 已登录的主体 id（匿名时为 ""）。
-    private string uid;
+    private string uid = "";
     // 命中路由的动作名（"Users.Save"）。
-    private string routeAction;
-    private string routePattern;
+    private string routeAction = "";
+    private string routePattern = "";
     // 命中路由的下标（O(1) 按路由记账）；非路由（如资源）为 -1。
     private int routeSlot;
     // 已落盘的 multipart 正文路径（无则为 ""）。
-    private string uploadPath;
+    private string uploadPath = "";
     private long uploadSize;
     // JSON 正文的惰性缓存：JsonBody()/JsonDoc() 第一次调用时解析一次。
-    private JsonValue jsonBody;
+    private JsonValue? jsonBody;
     private bool jsonParsed;
-    private JsonDoc jsonDoc;
+    private JsonDoc? jsonDoc;
     private bool jsonDocParsed;
 
     private int status;
-    private string statusText;
-    private string contentType;
-    private string body;
+    private string statusText = "OK";
+    private string contentType = HttpLimits.MimeHtmlUtf8;
+    private string body = "";
     // 二进制字节响应负载（图片、字体等媒体文件）。
-    private byte[] bodyBytes;
+    private bool hasBinaryBody;
+    private byte[] bodyBytes = HttpContext.emptyBytes;
     private int bodyBytesLen;
-    private List<string> headers;
+    private List<string>? headers;
     private bool ended;
 
     // 连接级复用全响应（头+正文）缓冲：长连接内免锁复用，连接关闭时统一归还 HttpBufferPool。
-    internal StringBuilder connResponseSb;
-    internal StringBuilder responseSb;
-    internal byte[] responseBuf;
+    internal StringBuilder? connResponseSb;
+    internal StringBuilder? responseSb;
+    internal bool hasResponseBuf;
+    internal byte[] responseBuf = HttpContext.emptyBytes;
     internal int responseLen;
 
     // ---- 流式响应 (SSE / WebSocket) 连接接管 ----
-    internal TcpClient conn;
-    private TlsStream tlsStream;
+    internal TcpClient? conn;
+    private TlsStream? tlsStream;
     // 传输层已加密但不暴露原始流（HTTP/2 over TLS：应答经帧层写出）。
     private bool transportSecure;
     internal bool hijacked;
     internal bool wasHijacked;
     private long frames;
     private long framesBytes;
-    internal HttpDeadlineToken deadlineSlot;
+    internal HttpDeadlineToken? deadlineSlot;
     internal int streamIdleMs;
-    internal HttpFramer framer;
-    internal System.Threading.AsyncLock streamWriteLock;
+    internal HttpFramer? framer;
+    internal System.Threading.AsyncLock? streamWriteLock;
     internal bool streamClosed;
 
     // 构造请求上下文：解析 query，并对 POST/PUT/PATCH 的 urlencoded 或 multipart 正文做表单解析。
     public HttpContext(HttpRequest req, string remoteIp) {
+        this.request = req;
         this.InitCore(req, remoteIp, false);
     }
 
     // 传输层内部构造：延迟正文表单解析至路由准入（鉴权与限流）通过之后，消除 HTTP/2 重复解析与未准入请求解析开销。
     internal HttpContext(HttpRequest req, string remoteIp, bool deferBodyParse) {
+        this.request = req;
         this.InitCore(req, remoteIp, deferBodyParse);
     }
 
@@ -105,13 +110,15 @@ public partial class HttpContext : IDisposable {
         this.statusText = "OK";
         this.contentType = HttpLimits.MimeHtmlUtf8;
         this.body = "";
-        this.bodyBytes = null;
+        this.hasBinaryBody = false;
+        this.bodyBytes = HttpContext.emptyBytes;
         this.bodyBytesLen = 0;
         this.headers = null;
         this.ended = false;
         this.connResponseSb = null;
         this.responseSb = null;
-        this.responseBuf = null;
+        this.hasResponseBuf = false;
+        this.responseBuf = HttpContext.emptyBytes;
         this.responseLen = 0;
         this.conn = null;
         this.tlsStream = null;
@@ -131,17 +138,20 @@ public partial class HttpContext : IDisposable {
     // 长连接复用上下文：原地重置所有请求级字段与集合（保留底层连接与已分配 Map/List 容器）。
     public void ResetForRequest(HttpRequest req, string remoteIp) {
         if (this.uploadPath.Length > 0) { this.CleanupUpload(); }
-        if (this.responseSb != null || this.responseBuf != null) { this.ReleaseResponseBuf(); }
+        if (this.responseSb != null || this.hasResponseBuf) { this.ReleaseResponseBuf(); }
         this.Trace = null;
         this.request = req;
         this.method = req.method;
         this.path = req.path;
         this.remoteIp = remoteIp;
         this.clientIp = "";
-        if (this.routeParams != null) { this.routeParams.Clear(); }
-        if (this.query != null) { this.query.Clear(); }
+        StrMap? rp = this.routeParams;
+        if (rp != null) { rp.Clear(); }
+        StrMap? q = this.query;
+        if (q != null) { q.Clear(); }
         this.queryParsed = (req == null || req.queryString == null || req.queryString.Length == 0);
-        if (this.form != null) { this.form.Clear(); }
+        StrMap? f = this.form;
+        if (f != null) { f.Clear(); }
         this.uid = "";
         this.routeAction = "";
         this.routePattern = "";
@@ -156,15 +166,18 @@ public partial class HttpContext : IDisposable {
         this.statusText = "OK";
         this.contentType = HttpLimits.MimeHtmlUtf8;
         this.body = "";
-        this.bodyBytes = null;
+        this.hasBinaryBody = false;
+        this.bodyBytes = HttpContext.emptyBytes;
         this.bodyBytesLen = 0;
-        if (this.headers != null) { this.headers.Clear(); }
+        List<string>? hdrs = this.headers;
+        if (hdrs != null) { hdrs.Clear(); }
         this.ended = false;
         this.hijacked = false;
         this.wasHijacked = false;
         this.streamClosed = false;
-        if (this.streamWriteLock != null) {
-            this.streamWriteLock.Close();
+        System.Threading.AsyncLock? swl = this.streamWriteLock;
+        if (swl != null) {
+            swl.Close();
             this.streamWriteLock = null;
         }
         this.frames = 0;
@@ -176,8 +189,9 @@ public partial class HttpContext : IDisposable {
         if (req.method == "POST" || req.method == "PUT" || req.method == "PATCH") {
             if (HttpContext.MediaTypeMatches(req.contentType, "application/x-www-form-urlencoded")) {
                 if (req.body.Length > 0) {
-                    this.form = new StrMap();
-                    HttpFormParser.ParsePairs(req.body, this.form);
+                    StrMap fm = new StrMap();
+                    this.form = fm;
+                    HttpFormParser.ParsePairs(req.body, fm);
                 }
             } else if (HttpContext.MediaTypeMatches(req.contentType, "multipart/form-data")) {
                 HttpFormParser.ParseMultipartFields(req, this);
@@ -187,24 +201,31 @@ public partial class HttpContext : IDisposable {
 
     public void Dispose() {
         this.streamClosed = true;
-        if (this.streamWriteLock != null) {
-            this.streamWriteLock.Close();
+        System.Threading.AsyncLock? swl = this.streamWriteLock;
+        if (swl != null) {
+            swl.Close();
             this.streamWriteLock = null;
         }
         this.CleanupUpload();
         this.ReleaseResponseBuf();
-        if (this.connResponseSb != null) {
-            HttpBufferPool.Return(this.connResponseSb);
+        StringBuilder? csb = this.connResponseSb;
+        if (csb != null) {
+            HttpBufferPool.Return(csb);
             this.connResponseSb = null;
         }
-        if (this.headers != null) {
-            this.headers.Clear();
+        List<string>? hdrs = this.headers;
+        if (hdrs != null) {
+            hdrs.Clear();
             this.headers = null;
         }
-        if (this.form != null) { this.form.Clear(); }
-        if (this.query != null) { this.query.Clear(); }
-        if (this.routeParams != null) { this.routeParams.Clear(); }
-        this.bodyBytes = null;
+        StrMap? f = this.form;
+        if (f != null) { f.Clear(); }
+        StrMap? q = this.query;
+        if (q != null) { q.Clear(); }
+        StrMap? rp = this.routeParams;
+        if (rp != null) { rp.Clear(); }
+        this.hasBinaryBody = false;
+        this.bodyBytes = HttpContext.emptyBytes;
         this.jsonBody = null;
         this.jsonDoc = null;
     }
@@ -234,13 +255,17 @@ public partial class HttpContext : IDisposable {
     public StrMap RouteParams() { return this.EnsureRouteParams(); }
     public StrMap QueryParams() { return this.EnsureQuery(); }
     public StrMap QueryMap() { return this.EnsureQuery(); }
-    public void SetQuery(StrMap q) { this.query = q; this.queryParsed = true; }
+    public void SetQuery(StrMap? q) { this.query = q; this.queryParsed = true; }
     public StrMap FormParams() {
-        if (this.form == null) { this.form = new StrMap(); }
-        return this.form;
+        StrMap? f = this.form;
+        if (f == null) {
+            f = new StrMap();
+            this.form = f;
+        }
+        return f;
     }
     public string ContentType() { return this.contentType; }
-    public List<string> Headers() { return this.headers; }
+    public List<string>? Headers() { return this.headers; }
 
     public string TakeUpload() {
         string path = this.uploadPath;
@@ -278,29 +303,46 @@ public partial class HttpContext : IDisposable {
     public void MarkEnded() { this.ended = true; }
 
     public StrMap EnsureForm() {
-        if (this.form == null) { this.form = new StrMap(); }
-        else { this.form.Clear(); }
-        return this.form;
+        StrMap? f = this.form;
+        if (f == null) {
+            f = new StrMap();
+            this.form = f;
+        } else {
+            f.Clear();
+        }
+        return f;
     }
 
     public StrMap EnsureRouteParams() {
-        if (this.routeParams == null) { this.routeParams = new StrMap(); }
-        return this.routeParams;
+        StrMap? rp = this.routeParams;
+        if (rp == null) {
+            rp = new StrMap();
+            this.routeParams = rp;
+        }
+        return rp;
     }
 
     private void EnsureQueryParsed() {
         if (this.queryParsed) { return; }
         this.queryParsed = true;
         if (this.request != null && this.request.queryString != null && this.request.queryString.Length > 0) {
-            if (this.query == null) { this.query = new StrMap(); }
-            HttpFormParser.ParsePairs(this.request.queryString, this.query);
+            StrMap? q = this.query;
+            if (q == null) {
+                q = new StrMap();
+                this.query = q;
+            }
+            HttpFormParser.ParsePairs(this.request.queryString, q);
         }
     }
 
     public StrMap EnsureQuery() {
         if (!this.queryParsed) { this.EnsureQueryParsed(); }
-        if (this.query == null) { this.query = new StrMap(); }
-        return this.query;
+        StrMap? q = this.query;
+        if (q == null) {
+            q = new StrMap();
+            this.query = q;
+        }
+        return q;
     }
 
     public static void ParseFormBody(HttpRequest req, HttpContext ctx) {
@@ -312,21 +354,24 @@ public partial class HttpContext : IDisposable {
     }
 
     public string Param(string name) {
-        if (this.routeParams == null) { return ""; }
-        return this.routeParams.Get(name);
+        StrMap? rp = this.routeParams;
+        if (rp == null) { return ""; }
+        return rp.Get(name);
     }
     public string Query(string name) {
         if (!this.queryParsed) { this.EnsureQueryParsed(); }
-        if (this.query == null) { return ""; }
-        return this.query.Get(name);
+        StrMap? q = this.query;
+        if (q == null) { return ""; }
+        return q.Get(name);
     }
     public string Form(string name) {
-        if (this.form == null) { return ""; }
-        return this.form.Get(name);
+        StrMap? f = this.form;
+        if (f == null) { return ""; }
+        return f.Get(name);
     }
     public string Body() { return this.request.body; }
 
-    public JsonValue JsonBody() {
+    public JsonValue? JsonBody() {
         if (!this.jsonParsed) {
             this.jsonParsed = true;
             this.jsonBody = null;
@@ -338,7 +383,7 @@ public partial class HttpContext : IDisposable {
         return this.jsonBody;
     }
 
-    public JsonDoc JsonDoc() {
+    public JsonDoc? JsonDoc() {
         if (!this.jsonDocParsed) {
             this.jsonDocParsed = true;
             this.jsonDoc = null;
@@ -355,27 +400,27 @@ public partial class HttpContext : IDisposable {
     }
 
     public int JsonInt(string path, int dflt) {
-        JsonDoc doc = this.JsonDoc();
+        JsonDoc? doc = this.JsonDoc();
         return doc != null ? doc.PathInt(path, dflt) : dflt;
     }
 
     public long JsonLong(string path, long dflt) {
-        JsonDoc doc = this.JsonDoc();
+        JsonDoc? doc = this.JsonDoc();
         return doc != null ? doc.PathLong(path, dflt) : dflt;
     }
 
     public string JsonStr(string path, string dflt) {
-        JsonDoc doc = this.JsonDoc();
+        JsonDoc? doc = this.JsonDoc();
         return doc != null ? doc.PathStr(path, dflt) : dflt;
     }
 
     public double JsonDouble(string path, double dflt) {
-        JsonDoc doc = this.JsonDoc();
+        JsonDoc? doc = this.JsonDoc();
         return doc != null ? doc.GetDouble(path, dflt) : dflt;
     }
 
     public bool JsonBool(string path, bool dflt) {
-        JsonDoc doc = this.JsonDoc();
+        JsonDoc? doc = this.JsonDoc();
         return doc != null ? doc.PathBool(path, dflt) : dflt;
     }
 
@@ -520,7 +565,7 @@ public partial class HttpContext : IDisposable {
         if (this.form != null || this.request == null || this.request.body == null || this.request.body.Length == 0) {
             return "";
         }
-        JsonDoc doc = this.JsonDoc();
+        JsonDoc? doc = this.JsonDoc();
         if (doc == null || doc.root < 0 || doc.KindAt(doc.root) != 5) { return ""; }
         int slot = doc.Get(doc.root, name);
         if (slot < 0) { return ""; }
@@ -547,17 +592,20 @@ public partial class HttpContext : IDisposable {
     }
 
     public string InRaw(string name) {
-        if (this.routeParams != null) {
-            string v = this.routeParams.Get(name);
+        StrMap? rp = this.routeParams;
+        if (rp != null) {
+            string v = rp.Get(name);
             if (v.Length > 0) { return v; }
         }
         if (!this.queryParsed) { this.EnsureQueryParsed(); }
-        if (this.query != null) {
-            string v = this.query.Get(name);
+        StrMap? q = this.query;
+        if (q != null) {
+            string v = q.Get(name);
             if (v.Length > 0) { return v; }
         }
-        if (this.form != null) {
-            string fv = this.form.Get(name);
+        StrMap? f = this.form;
+        if (f != null) {
+            string fv = f.Get(name);
             if (fv.Length > 0) { return fv; }
         }
         return this.JsonTopRaw(name);
@@ -586,12 +634,15 @@ public partial class HttpContext : IDisposable {
     public bool In(string name, bool def) { return this.InBool(name, def); }
 
     public bool HasIn(string name) {
-        if (this.form != null && this.form.Has(name)) { return true; }
+        StrMap? f = this.form;
+        if (f != null && f.Has(name)) { return true; }
         if (!this.queryParsed) { this.EnsureQueryParsed(); }
-        if (this.query != null && this.query.Has(name)) { return true; }
-        if (this.routeParams != null && this.routeParams.Has(name)) { return true; }
-        if (this.form == null && this.request != null && this.request.body != null && this.request.body.Length > 0) {
-            JsonDoc doc = this.JsonDoc();
+        StrMap? q = this.query;
+        if (q != null && q.Has(name)) { return true; }
+        StrMap? rp = this.routeParams;
+        if (rp != null && rp.Has(name)) { return true; }
+        if (f == null && this.request != null && this.request.body != null && this.request.body.Length > 0) {
+            JsonDoc? doc = this.JsonDoc();
             if (doc != null && doc.root >= 0 && doc.KindAt(doc.root) == 5) {
                 return doc.Get(doc.root, name) >= 0;
             }

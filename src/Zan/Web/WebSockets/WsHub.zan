@@ -7,7 +7,7 @@ namespace Zan.Web;
 // WebSocket 集群会话枢纽：管理本地长连接、组/用户映射，并驱动跨节点背板 (IWsBackplane)
 public class WsHub {
     private static object defaultLock = new object();
-    private static WsHub defaultHub;
+    private static WsHub? defaultHub = null;
     private Dictionary<string, WsSessionBucket> userMap;
     private Dictionary<string, WsSessionBucket> groupMap;
     private List<WsSession> allSessions;
@@ -20,7 +20,7 @@ public class WsHub {
     private Dictionary<WsSession, int> sessionIndex;
     private Dictionary<WsSession, HashSet<string>> sessionUsers;
     private Dictionary<WsSession, HashSet<string>> sessionGroups;
-    private IWsBackplane backplane;
+    private IWsBackplane? backplane;
     private long lastSendTask;
 
     public WsHub() {
@@ -37,21 +37,22 @@ public class WsHub {
     }
 
     public static WsHub Default() {
-        if (WsHub.defaultHub == null) {
-            lock (WsHub.defaultLock) {
-                if (WsHub.defaultHub == null) {
-                    WsHub.defaultHub = new WsHub();
-                }
-            }
+        WsHub? hub = WsHub.defaultHub;
+        if (hub != null) { return hub; }
+        lock (WsHub.defaultLock) {
+            WsHub? cur = WsHub.defaultHub;
+            if (cur != null) { return cur; }
+            WsHub created = new WsHub();
+            WsHub.defaultHub = created;
+            return created;
         }
-        return WsHub.defaultHub;
     }
 
-    public void UseBackplane(IWsBackplane bp) {
+    public void UseBackplane(IWsBackplane? bp) {
         this.backplane = bp;
     }
 
-    public void UseBackplane(WsBackplanePublishHandler publishFn) {
+    public void UseBackplane(WsBackplanePublishHandler? publishFn) {
         if (publishFn != null) {
             this.backplane = new ActionWsBackplane(publishFn);
         } else {
@@ -59,7 +60,7 @@ public class WsHub {
         }
     }
 
-    public IWsBackplane Backplane() {
+    public IWsBackplane? Backplane() {
         return this.backplane;
     }
 
@@ -177,7 +178,7 @@ public class WsHub {
         this.DeliverUserLocal(uid, message);
 
         // 2. 集群背板广播
-        IWsBackplane bp = this.backplane;
+        IWsBackplane? bp = this.backplane;
         if (bp != null) {
             bp.Publish("user", uid, message);
         }
@@ -190,7 +191,7 @@ public class WsHub {
         this.DeliverGroupLocal(group, message);
 
         // 2. 集群背板广播
-        IWsBackplane bp = this.backplane;
+        IWsBackplane? bp = this.backplane;
         if (bp != null) {
             bp.Publish("group", group, message);
         }
@@ -203,7 +204,7 @@ public class WsHub {
         this.DeliverAllLocal(message);
 
         // 2. 集群背板广播
-        IWsBackplane bp = this.backplane;
+        IWsBackplane? bp = this.backplane;
         if (bp != null) {
             bp.Publish("broadcast", "", message);
         }

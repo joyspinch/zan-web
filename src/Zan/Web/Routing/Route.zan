@@ -8,23 +8,23 @@ namespace Zan.Web;
 public class Route {
     internal string method;
     internal string pattern;
-    private List<string> segs;
+    private List<string> segs = new List<string>();
     // 逐段预提取的参数名（若为 "{id}" 则存 "id"，静态段存 ""，避免运行时重复 Substring）
-    private List<string> paramNames;
-    internal string[] segArr;
-    internal string[] paramNameArr;
+    private List<string> paramNames = new List<string>();
+    internal string[] segArr = new string[0];
+    internal string[] paramNameArr = new string[0];
     internal int segCount;
-    private HttpHandler handler;
-    private SyncHttpHandler syncHandler;
-    private SyncHttpAction syncAction;
+    private HttpHandler? handler;
+    private SyncHttpHandler? syncHandler;
+    private SyncHttpAction? syncAction;
     internal string key;
     private string policyKey;
     private string action;  // "Controller.Method" -- for docs / menu / diagnostics
 
     // 正则路由属性
     private bool isRegex;
-    private Regex regex;
-    private List<string> regexGroupNames;
+    private Regex? regex;
+    private List<string>? regexGroupNames;
 
     // [Title] 人类可读标题（菜单文案 / 文档）。
     private string title;  // [Title] human label (menu text / docs)
@@ -33,7 +33,7 @@ public class Route {
     private string rateScope;
     // 在途并发上限（0 = 不限）；仅在启用 MaxConcurrency(>0) 时懒分配原子计数器，常态零开销。
     private int maxConcurrency;
-    private AtomicInt activeInFlight;
+    private AtomicInt? activeInFlight;
     private bool needsLogin;  // Authorization = Login: a resolved user is required
     private bool needsAuth;
     private string lockScope;  // [Lock]  request lock: "" none | "user" | "global"
@@ -49,10 +49,10 @@ public class Route {
     // 路由平坦表紧凑索引。
     private int idx;
 
-    internal static WebRateCheckFn defaultRateCheck;
-    internal static WebLockAcquireFn defaultLockAcquire;
-    internal static WebLockReleaseFn defaultLockRelease;
-    internal static WebUploadStreamFn defaultUploadStream;
+    internal static WebRateCheckFn? defaultRateCheck;
+    internal static WebLockAcquireFn? defaultLockAcquire;
+    internal static WebLockReleaseFn? defaultLockRelease;
+    internal static WebUploadStreamFn? defaultUploadStream;
 
     private void InitPathSegments(string pattern) {
         this.segs = Router.SplitPath(pattern);
@@ -89,7 +89,7 @@ public class Route {
     }
 
     // 构造路由：模式立即按 '/' 预切分为段。
-    public Route(string method, string pattern, HttpHandler handler) {
+    public Route(string method, string pattern, HttpHandler? handler) {
         this.method = method != null ? method : "";
         this.pattern = pattern != null ? pattern : "";
         this.InitPathSegments(this.pattern);
@@ -119,7 +119,7 @@ public class Route {
     }
 
     // 正则路由构造函数
-    public Route(string method, string pattern, HttpHandler handler, bool isRegex) {
+    public Route(string method, string pattern, HttpHandler? handler, bool isRegex) {
         this.method = method != null ? method : "";
         this.pattern = pattern != null ? pattern : "";
         if (isRegex) {
@@ -153,8 +153,9 @@ public class Route {
         this.idx = -1;
         this.isRegex = isRegex;
         if (isRegex) {
-            this.regex = new Regex(this.pattern);
-            this.regexGroupNames = this.regex.GroupNames();
+            Regex rx = new Regex(this.pattern);
+            this.regex = rx;
+            this.regexGroupNames = rx.GroupNames();
         } else {
             this.regex = null;
             this.regexGroupNames = null;
@@ -258,29 +259,34 @@ public class Route {
     public string Pattern() { return this.pattern; }
     public List<string> Segs() { return this.segs; }
     public List<string> ParamNames() { return this.paramNames; }
-    public HttpHandler Handler() { return this.handler; }
-    public SyncHttpHandler SyncHandler() { return this.syncHandler; }
-    public SyncHttpAction SyncActionHandler() { return this.syncAction; }
+    public HttpHandler? Handler() { return this.handler; }
+    public SyncHttpHandler? SyncHandler() { return this.syncHandler; }
+    public SyncHttpAction? SyncActionHandler() { return this.syncAction; }
     public string Action() { return this.action; }
     public bool IsRegex() { return this.isRegex; }
-    public Regex Regex() { return this.regex; }
-    public List<string> RegexGroupNames() { return this.regexGroupNames; }
+    public Regex? Regex() { return this.regex; }
+    public List<string>? RegexGroupNames() { return this.regexGroupNames; }
     public string GetTitle() { return this.title; }
     public string Title() { return this.title; }
     public int RateLimit() { return this.rateLimit; }
     public string RateScope() { return this.rateScope; }
     public int MaxConcurrencyLimit() { return this.maxConcurrency; }
-    public int ActiveInFlight() { return this.activeInFlight != null ? (int)this.activeInFlight.Load() : 0; }
+    public int ActiveInFlight() {
+        AtomicInt? af = this.activeInFlight;
+        return af != null ? (int)af.Load() : 0;
+    }
     internal bool TryEnterConcurrency() {
-        if (this.maxConcurrency <= 0 || this.activeInFlight == null) { return true; }
-        long live = this.activeInFlight.Increment();
+        AtomicInt? af = this.activeInFlight;
+        if (this.maxConcurrency <= 0 || af == null) { return true; }
+        long live = af.Increment();
         if (live <= (long)this.maxConcurrency) { return true; }
-        long _back = this.activeInFlight.Decrement();
+        long _back = af.Decrement();
         return false;
     }
     internal void LeaveConcurrency() {
-        if (this.activeInFlight != null) {
-            long _back = this.activeInFlight.Decrement();
+        AtomicInt? af = this.activeInFlight;
+        if (af != null) {
+            long _back = af.Decrement();
         }
     }
     public bool NeedsLogin() { return this.needsLogin; }

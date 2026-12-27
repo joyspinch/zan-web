@@ -6,15 +6,16 @@ namespace Zan.Web;
 public class MenuBuilder {
     private static string stateLock = "Zan.Web.MenuBuilder.stateLock";
     // Display name per URL segment ("system" -> "系统"). Lazy to avoid static ARC leak.
-    private static StrMap labels = null;
-    private static List<string> sections = null;
-    private static List<string> stripPrefixes = null;
-    private static List<string> excludedPaths = null;
+    private static StrMap? labels = null;
+    private static List<string>? sections = null;
+    private static List<string>? stripPrefixes = null;
+    private static List<string>? excludedPaths = null;
     // 只读热路径无锁不可变快照（写路径在 stateLock 下写时复制发布）。
-    private static string[] stripPrefixesSnapshot = null;
-    private static string[] excludedSnapshot = null;
-    private static string[] sectionsSnapshot = null;
-    private static string[] sectionLabelsSnapshot = null;
+    private static bool stripPrefixesCustom = false;
+    private static string[] stripPrefixesSnapshot = new string[0];
+    private static string[] excludedSnapshot = new string[0];
+    private static string[] sectionsSnapshot = new string[0];
+    private static string[] sectionLabelsSnapshot = new string[0];
     // 菜单项图标缺省值（可通过 DefaultIcon 配置覆盖）。
     private static string defaultIcon = "mdi:antenna";
 
@@ -28,21 +29,27 @@ public class MenuBuilder {
     }
 
     private static List<string> EnsureStripPrefixesLocked() {
-        if (MenuBuilder.stripPrefixes == null) {
-            MenuBuilder.stripPrefixes = new List<string>();
-            MenuBuilder.stripPrefixes.Add("admin");
-            MenuBuilder.stripPrefixes.Add("api");
+        List<string>? sp = MenuBuilder.stripPrefixes;
+        if (sp == null) {
+            sp = new List<string>();
+            sp.Add("admin");
+            sp.Add("api");
+            MenuBuilder.stripPrefixes = sp;
         }
-        return MenuBuilder.stripPrefixes;
+        return sp;
     }
 
     private static void RebuildStripSnapshotLocked() {
-        int n = MenuBuilder.stripPrefixes != null ? MenuBuilder.stripPrefixes.Count : 0;
+        List<string>? sp = MenuBuilder.stripPrefixes;
+        int n = sp != null ? sp.Count : 0;
         string[] snap = new string[n];
-        for (int i = 0; i < n; i = i + 1) {
-            snap[i] = MenuBuilder.stripPrefixes[i];
+        if (sp != null) {
+            for (int i = 0; i < n; i = i + 1) {
+                snap[i] = sp[i];
+            }
         }
         MenuBuilder.stripPrefixesSnapshot = snap;
+        MenuBuilder.stripPrefixesCustom = true;
     }
 
     // 注册分组推断时需要剥离的首段路由前缀（默认已含 "admin"、"api"）。
@@ -65,6 +72,7 @@ public class MenuBuilder {
         lock (MenuBuilder.stateLock) {
             MenuBuilder.stripPrefixes = new List<string>();
             MenuBuilder.stripPrefixesSnapshot = new string[0];
+            MenuBuilder.stripPrefixesCustom = true;
         }
     }
 
@@ -72,17 +80,19 @@ public class MenuBuilder {
     public static void Exclude(string path) {
         if (path == null || path.Length == 0) { return; }
         lock (MenuBuilder.stateLock) {
-            if (MenuBuilder.excludedPaths == null) {
-                MenuBuilder.excludedPaths = new List<string>();
+            List<string>? ex = MenuBuilder.excludedPaths;
+            if (ex == null) {
+                ex = new List<string>();
+                MenuBuilder.excludedPaths = ex;
             }
-            for (int i = 0; i < MenuBuilder.excludedPaths.Count; i = i + 1) {
-                if (MenuBuilder.excludedPaths[i] == path) { return; }
+            for (int i = 0; i < ex.Count; i = i + 1) {
+                if (ex[i] == path) { return; }
             }
-            MenuBuilder.excludedPaths.Add(path);
-            int n = MenuBuilder.excludedPaths.Count;
+            ex.Add(path);
+            int n = ex.Count;
             string[] snap = new string[n];
             for (int i = 0; i < n; i = i + 1) {
-                snap[i] = MenuBuilder.excludedPaths[i];
+                snap[i] = ex[i];
             }
             MenuBuilder.excludedSnapshot = snap;
         }
@@ -92,7 +102,7 @@ public class MenuBuilder {
         if (r == null) { return true; }
         if (r.MetaGet("Hidden") == "true") { return true; }
         string[] snap = MenuBuilder.excludedSnapshot;
-        if (snap == null) { return false; }
+        if (snap.Length == 0) { return false; }
         string pt = r.Pattern();
         for (int i = 0; i < snap.Length; i = i + 1) {
             if (snap[i] == pt) { return true; }
@@ -104,19 +114,27 @@ public class MenuBuilder {
     public static void Section(string segment, string label) {
         if (segment == null || label == null) { return; }
         lock (MenuBuilder.stateLock) {
-            if (MenuBuilder.labels == null) { MenuBuilder.labels = new StrMap(); }
-            if (MenuBuilder.sections == null) { MenuBuilder.sections = new List<string>(); }
-            if (!MenuBuilder.labels.Has(segment)) {
-                MenuBuilder.sections.Add(segment);
+            StrMap? lblMap = MenuBuilder.labels;
+            if (lblMap == null) {
+                lblMap = new StrMap();
+                MenuBuilder.labels = lblMap;
             }
-            MenuBuilder.labels.Set(segment, label);
-            int n = MenuBuilder.sections.Count;
+            List<string>? secList = MenuBuilder.sections;
+            if (secList == null) {
+                secList = new List<string>();
+                MenuBuilder.sections = secList;
+            }
+            if (!lblMap.Has(segment)) {
+                secList.Add(segment);
+            }
+            lblMap.Set(segment, label);
+            int n = secList.Count;
             string[] segSnap = new string[n];
             string[] lblSnap = new string[n];
             for (int i = 0; i < n; i = i + 1) {
-                string s = MenuBuilder.sections[i];
+                string s = secList[i];
                 segSnap[i] = s;
-                lblSnap[i] = MenuBuilder.labels.Get(s);
+                lblSnap[i] = lblMap.Get(s);
             }
             MenuBuilder.sectionLabelsSnapshot = lblSnap;
             MenuBuilder.sectionsSnapshot = segSnap;
@@ -127,7 +145,7 @@ public class MenuBuilder {
         return await MenuBuilder.ForUser(app, uid, activePath, null);
     }
 
-    public static async List<MenuNode> ForUser(WebApp app, string uid, string activePath, object scope) {
+    public static async List<MenuNode> ForUser(WebApp app, string uid, string activePath, object? scope) {
         List<MenuNode> outp = new List<MenuNode>();
         if (app == null) { return outp; }
         string safeUid = uid != null ? uid : "";
@@ -262,7 +280,7 @@ public class MenuBuilder {
             if (len > 0 && (pattern[i] & 255) != 123) {
                 if (!foundFirst) {
                     bool skip = false;
-                    if (stripped == null) {
+                    if (!MenuBuilder.stripPrefixesCustom) {
                         skip = MenuBuilder.SliceEqualsStr(pattern, i, len, "admin")
                             || MenuBuilder.SliceEqualsStr(pattern, i, len, "api");
                     } else {
@@ -291,7 +309,7 @@ public class MenuBuilder {
         if (segLen == 0) { return ""; }
         string[] segs = MenuBuilder.sectionsSnapshot;
         string[] lbls = MenuBuilder.sectionLabelsSnapshot;
-        if (segs != null && lbls != null) {
+        if (segs.Length > 0 && lbls.Length > 0) {
             int cnt = segs.Length;
             if (lbls.Length < cnt) { cnt = lbls.Length; }
             bool found = false;
@@ -313,14 +331,14 @@ public class MenuBuilder {
     private static int OrderFromSeg(string group, string path, int segStart, int segLen) {
         if (group == null || group.Length == 0) { return -1; }
         string[] segs = MenuBuilder.sectionsSnapshot;
-        if (segs == null) { return 1; }
+        if (segs.Length == 0) { return 1; }
         string[] lbls = MenuBuilder.sectionLabelsSnapshot;
         int cnt = segs.Length;
         for (int i = 0; i < cnt; i = i + 1) {
             string s = segs[i];
             if ((segLen > 0 && MenuBuilder.SliceEqualsStr(path, segStart, segLen, s))
                 || (segLen == 0 && s.Length == 0)
-                || (lbls != null && i < lbls.Length && lbls[i] == group)) {
+                || (i < lbls.Length && lbls[i] == group)) {
                 return (i + 1) * 10;
             }
         }

@@ -52,7 +52,7 @@ public class LlmsTxt {
 
     public LlmsTxt AddFullLink(string sectionName, string title, string url, string desc, string fullContent) {
         string secName = LlmsTxt.SanitizeLine(sectionName);
-        LlmsSection sec = null;
+        LlmsSection? sec = null;
         for (int i = 0; i < this.sections.Count; i = i + 1) {
             if (this.sections[i].Name() == secName) {
                 sec = this.sections[i];

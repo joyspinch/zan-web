@@ -11,8 +11,8 @@ namespace Zan.Web.Protocols;
 public class ProtocolServer {
     private List<ProtocolBinding> bindings;
     private int maxBufferBytes;
-    private ConnectionHandler defaultOnConnect;
-    private ConnectionCloseHandler defaultOnClose;
+    private ConnectionHandler? defaultOnConnect;
+    private ConnectionCloseHandler? defaultOnClose;
 
     public ProtocolServer() {
         this.bindings = new List<ProtocolBinding>();
@@ -26,12 +26,12 @@ public class ProtocolServer {
         return this;
     }
 
-    public ProtocolServer OnConnect(ConnectionHandler fn) {
+    public ProtocolServer OnConnect(ConnectionHandler? fn) {
         this.defaultOnConnect = fn;
         return this;
     }
 
-    public ProtocolServer OnClose(ConnectionCloseHandler fn) {
+    public ProtocolServer OnClose(ConnectionCloseHandler? fn) {
         this.defaultOnClose = fn;
         return this;
     }

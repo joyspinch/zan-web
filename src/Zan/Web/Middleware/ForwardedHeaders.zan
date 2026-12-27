@@ -112,17 +112,17 @@ public class ForwardedHeaders {
 
     // 纯函数口径（WebApp 与 MVC ClientIp 共用）：peer 为套接字对端，
     // trusted 为规范拼写的受托代理名单。单遍零 Split 扫描 rawHeaders 与 XFF 链。
-    public static string Resolve(string remoteIp, HttpRequest request, List<string> trusted) {
+    public static string Resolve(string remoteIp, HttpRequest? request, List<string>? trusted) {
         return ForwardedHeaders.ResolveCore(remoteIp, request, trusted, null);
     }
 
-    private static bool IsTrusted(string ip, List<string> trustedList, HashSet<string> trustedSet) {
+    private static bool IsTrusted(string ip, List<string>? trustedList, HashSet<string>? trustedSet) {
         if (trustedSet != null) { return trustedSet.Contains(ip); }
         return trustedList != null && trustedList.Contains(ip);
     }
 
-    private static string ResolveCore(string remoteIp, HttpRequest request,
-                                      List<string> trustedList, HashSet<string> trustedSet) {
+    private static string ResolveCore(string remoteIp, HttpRequest? request,
+                                      List<string>? trustedList, HashSet<string>? trustedSet) {
         string peer = ForwardedHeaders.Canonical(remoteIp);
         if (peer.Length == 0) { return "unknown"; }
         if (trustedSet != null) {
@@ -173,7 +173,7 @@ public class ForwardedHeaders {
         string h1 = "";
         string h2 = "";
         string h3 = "";
-        string[] extra = null;
+        string[] extra = new string[0];
         int hopCount = 0;
         int hp = xffStart;
         while (hp <= xffEnd) {
@@ -192,7 +192,7 @@ public class ForwardedHeaders {
             else if (hopCount == 2) { h2 = hop; }
             else if (hopCount == 3) { h3 = hop; }
             else {
-                if (extra == null) { extra = new string[ForwardedHeaders.MaxHops]; }
+                if (extra.Length == 0) { extra = new string[ForwardedHeaders.MaxHops]; }
                 extra[hopCount] = hop;
             }
             hopCount = hopCount + 1;

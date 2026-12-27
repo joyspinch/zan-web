@@ -6,14 +6,15 @@ namespace Zan.Web;
 
 // 未授权重定向的登录页路由（未配置时默认返回 401 JSON）。
 public partial class Controller {
-    protected HttpContext ctx;
+    private static HttpContext unboundCtx = new HttpContext(new Zan.Net.Http.HttpRequest(), "", true);
+    protected HttpContext ctx = Controller.unboundCtx;
     // 已解析的登录主体 id（匿名时为 ""）。
-    protected string uid;  // resolved principal id ("" when anonymous)
-    protected GeoMeta geoMeta;
+    protected string uid = "";  // resolved principal id ("" when anonymous)
+    protected GeoMeta? geoMeta = null;
     // GEO 响应头是否已下发（幂等标记），避免重复下发 Link 头。
-    protected bool geoHeadersApplied;
-    private List<LockLease> heldLocks;
-    private static LockManager localFallbackLocks;
+    protected bool geoHeadersApplied = false;
+    private List<LockLease>? heldLocks = null;
+    private static LockManager? localFallbackLocks = null;
     private static object fallbackLockGate = new object();
 
     public void Bind(HttpContext c) {
@@ -93,9 +94,9 @@ public partial class Controller {
     // 原始请求正文。
     public string Body() { return this.ctx.Body(); }
     // 请求体 JSON AST 对象（空体返回 null）。
-    public JsonValue JsonBody() { return this.ctx.JsonBody(); }
+    public JsonValue? JsonBody() { return this.ctx.JsonBody(); }
     // 请求体高性能平面 Tape JSON 文档（零中间分配，空体返回 null）。
-    public JsonDoc JsonDoc() { return this.ctx.JsonDoc(); }
+    public JsonDoc? JsonDoc() { return this.ctx.JsonDoc(); }
     // 通过点分隔路径从 JSON 请求体（JsonDoc）中零分配取整型（如 "data.id" 或 "user.profile.age"）
     public int JsonInt(string path, int dflt) { return this.ctx.JsonInt(path, dflt); }
     // 通过点分隔路径从 JSON 请求体中零分配取 64 位长整型
@@ -222,20 +223,23 @@ public partial class Controller {
         this.ctx.ApiEntity<JsonRaw>("0000", "ok", Zan.Json.Json.Raw(Zan.Json.Json.Obj<T1, T2, T3, T4, T5, T6>(k1, v1, k2, v2, k3, v3, k4, v4, k5, v5, k6, v6)));
     }
 
-    private LockManager ResolveLockManager() {
-        WebApp app = this.GetApp();
+    private LockManager? ResolveLockManager() {
+        WebApp? app = this.GetApp();
         if (app != null) {
             LockManager m = app.Locks();
             if (m != null && m.IsReady()) { return m; }
         }
-        if (Controller.localFallbackLocks == null) {
+        LockManager? fb = Controller.localFallbackLocks;
+        if (fb == null) {
             lock (Controller.fallbackLockGate) {
-                if (Controller.localFallbackLocks == null) {
-                    Controller.localFallbackLocks = LockManager.Owned();
+                fb = Controller.localFallbackLocks;
+                if (fb == null) {
+                    fb = LockManager.Owned();
+                    Controller.localFallbackLocks = fb;
                 }
             }
         }
-        return Controller.localFallbackLocks;
+        return fb;
     }
 
     private static string FormatLockMessage(string tpl, long remainingMs) {
@@ -265,12 +269,12 @@ public partial class Controller {
     }
 
     private void AcquireControllerLock(string fullKey, int ttlMs, string msgTemplate) {
-        LockManager mgr = this.ResolveLockManager();
+        LockManager? mgr = this.ResolveLockManager();
         if (mgr == null || !mgr.IsReady()) { return; }
         long effTtl = ttlMs > 0 ? (long)ttlMs : 5000L;
         long remMs = 0L;
-        LockLease lease = null;
-        if (!mgr.TryAcquireKey(fullKey, effTtl, out remMs, out lease) || lease == null) {
+        LockLease lease;
+        if (!mgr.TryAcquireKey(fullKey, effTtl, out remMs, out lease)) {
             long sec = remMs > 0L ? ((remMs + 999L) / 1000L) : 1L;
             if (sec < 1L) { sec = 1L; }
             if (this.ctx != null) {
@@ -278,19 +282,24 @@ public partial class Controller {
             }
             throw new ApiError(429, "0429", Controller.FormatLockMessage(msgTemplate, remMs));
         }
-        if (this.heldLocks == null) { this.heldLocks = new List<LockLease>(); }
-        this.heldLocks.Add(lease);
+        List<LockLease>? locks = this.heldLocks;
+        if (locks == null) {
+            locks = new List<LockLease>();
+            this.heldLocks = locks;
+        }
+        locks.Add(lease);
     }
 
     // 显式释放当前动作获取的业务锁；delayMs > 0 时原地改写共享内存到期戳延迟自愈释放（零后台协程防连点抖动）。
     public void UnlockKey(int delayMs = 0) {
-        if (this.heldLocks == null || this.heldLocks.Count == 0) { return; }
-        LockManager mgr = this.ResolveLockManager();
+        List<LockLease>? locks = this.heldLocks;
+        if (locks == null || locks.Count == 0) { return; }
+        LockManager? mgr = this.ResolveLockManager();
         long d = delayMs > 0 ? (long)delayMs : 0L;
-        for (int i = this.heldLocks.Count - 1; i >= 0; i = i - 1) {
-            if (mgr != null) { mgr.ReleaseKey(this.heldLocks[i], d); }
+        for (int i = locks.Count - 1; i >= 0; i = i - 1) {
+            if (mgr != null) { mgr.ReleaseKey(locks[i], d); }
         }
-        this.heldLocks.Clear();
+        locks.Clear();
     }
 
     public void ReleaseHeldLocks() {
@@ -328,10 +337,11 @@ public partial class Controller {
 
     // 获取当前控制器的 GEO/SEO 元数据构建器。
     public GeoMeta Geo() {
-        if (this.geoMeta == null) {
-            this.geoMeta = GeoMeta.Create();
-        }
-        return this.geoMeta;
+        GeoMeta? gm = this.geoMeta;
+        if (gm != null) { return gm; }
+        GeoMeta created = GeoMeta.Create();
+        this.geoMeta = created;
+        return created;
     }
 
     // 判断请求客户端是否命中生成式 AI 搜索引擎爬虫。
@@ -340,9 +350,10 @@ public partial class Controller {
     // 判断当前请求是否期望接收 Markdown 降级内容。
     public bool WantsMarkdown() { return this.ctx.WantsMarkdown(); }
 
-    private WebApp GetApp() {
-        if (this.ctx != null && this.ctx.App() != null) {
-            return this.ctx.App();
+    private WebApp? GetApp() {
+        if (this.ctx != null) {
+            WebApp? ctxApp = this.ctx.App();
+            if (ctxApp != null) { return ctxApp; }
         }
         return WebHost.Current();
     }
@@ -363,13 +374,14 @@ public partial class Controller {
     private void ApplyGeoHeaders() {
         if (this.geoHeadersApplied) { return; }
         this.geoHeadersApplied = true;
-        if (this.geoMeta != null) {
-            string canonical = this.geoMeta.GetCanonical();
+        GeoMeta? gm = this.geoMeta;
+        if (gm != null) {
+            string canonical = gm.GetCanonical();
             if (Controller.IsSafeCanonicalUrl(canonical)) {
                 this.ctx.SetHeader("Link", "<" + canonical + ">; rel=\"canonical\"");
             }
         }
-        WebApp app = this.GetApp();
+        WebApp? app = this.GetApp();
         if (app != null && app.HasLlms()) {
             this.ctx.SetHeader("Link", "</.well-known/llms.txt>; rel=\"llms-txt\"");
         }
