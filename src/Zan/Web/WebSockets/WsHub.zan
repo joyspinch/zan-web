@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using Zan.Net.WebSocket;
 
 namespace Zan.Web;
 
@@ -222,6 +223,28 @@ public class WsHub {
         }
     }
 
+    private void DispatchTargets(WsSession[]? targets, string message) {
+        if (targets == null || targets.Length == 0) { return; }
+        int msgLen = message.Length;
+        if (targets.Length >= 2 && msgLen <= HttpLimits.MaxWsFrameBytes) {
+            byte[] framed = WsWriter.EncodeUnmaskedFrame(WsOpcode.Text, message, msgLen);
+            int fLen = framed.Length;
+            for (int i = 0; i < targets.Length; i = i + 1) {
+                WsSession s = targets[i];
+                if (s == null) { continue; }
+                if (!s.Open()) { this.Unregister(s); continue; }
+                this.lastSendTask = Task.Spawn(s.SendPreframed(framed, fLen, msgLen));
+            }
+            return;
+        }
+        for (int i = 0; i < targets.Length; i = i + 1) {
+            WsSession s = targets[i];
+            if (s == null) { continue; }
+            if (!s.Open()) { this.Unregister(s); continue; }
+            this.lastSendTask = Task.Spawn(s.SendText(message));
+        }
+    }
+
     private void DeliverUserLocal(string uid, string message) {
         if (uid == null || uid.Length == 0 || message == null) { return; }
         WsSession[]? targets = null;
@@ -231,14 +254,7 @@ public class WsHub {
                 targets = bucket.Snapshot();
             }
         }
-        if (targets != null) {
-            for (int i = 0; i < targets.Length; i = i + 1) {
-                WsSession s = targets[i];
-                if (s == null) { continue; }
-                if (!s.Open()) { this.Unregister(s); continue; }
-                this.lastSendTask = Task.Spawn(s.SendText(message));
-            }
-        }
+        this.DispatchTargets(targets, message);
     }
 
     private void DeliverGroupLocal(string group, string message) {
@@ -250,14 +266,7 @@ public class WsHub {
                 targets = bucket.Snapshot();
             }
         }
-        if (targets != null) {
-            for (int i = 0; i < targets.Length; i = i + 1) {
-                WsSession s = targets[i];
-                if (s == null) { continue; }
-                if (!s.Open()) { this.Unregister(s); continue; }
-                this.lastSendTask = Task.Spawn(s.SendText(message));
-            }
-        }
+        this.DispatchTargets(targets, message);
     }
 
     private void DeliverAllLocal(string message) {
@@ -277,14 +286,7 @@ public class WsHub {
                 targets = snap;
             }
         }
-        if (targets != null) {
-            for (int i = 0; i < targets.Length; i = i + 1) {
-                WsSession s = targets[i];
-                if (s == null) { continue; }
-                if (!s.Open()) { this.Unregister(s); continue; }
-                this.lastSendTask = Task.Spawn(s.SendText(message));
-            }
-        }
+        this.DispatchTargets(targets, message);
     }
 
     // 无锁原子读取当前在线会话数。

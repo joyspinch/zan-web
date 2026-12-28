@@ -135,7 +135,7 @@ public partial class HttpContext : IDisposable {
         this.ParseInitialQueryAndForm(req, deferBodyParse);
     }
 
-    // 长连接复用上下文：原地重置所有请求级字段与集合（保留底层连接与已分配 Map/List 容器）。
+    // 长连接复用上下文：原地重置所有请求级字段与集合（保留底层连接与已分配 Map/List 容器，空容器免 Clear 调用）。
     public void ResetForRequest(HttpRequest req, string remoteIp) {
         if (this.uploadPath.Length > 0) { this.CleanupUpload(); }
         if (this.responseSb != null || this.hasResponseBuf) { this.ReleaseResponseBuf(); }
@@ -143,34 +143,39 @@ public partial class HttpContext : IDisposable {
         this.request = req;
         this.method = req.method;
         this.path = req.path;
-        this.remoteIp = remoteIp;
-        this.clientIp = "";
+        if (!object.ReferenceEquals(this.remoteIp, remoteIp)) { this.remoteIp = remoteIp; }
+        if (this.clientIp.Length > 0) { this.clientIp = ""; }
         StrMap? rp = this.routeParams;
-        if (rp != null) { rp.Clear(); }
+        if (rp != null && rp.Count() > 0) { rp.Clear(); }
         StrMap? q = this.query;
-        if (q != null) { q.Clear(); }
+        if (q != null && q.Count() > 0) { q.Clear(); }
         this.queryParsed = (req == null || req.queryString == null || req.queryString.Length == 0);
         StrMap? f = this.form;
-        if (f != null) { f.Clear(); }
-        this.uid = "";
-        this.routeAction = "";
-        this.routePattern = "";
+        if (f != null && f.Count() > 0) { f.Clear(); }
+        if (this.uid.Length > 0) { this.uid = ""; }
+        if (this.routeAction.Length > 0) { this.routeAction = ""; }
+        if (this.routePattern.Length > 0) { this.routePattern = ""; }
         this.routeSlot = 0 - 1;
-        this.uploadPath = "";
         this.uploadSize = 0;
-        this.jsonBody = null;
-        this.jsonParsed = false;
-        this.jsonDoc = null;
-        this.jsonDocParsed = false;
+        if (this.jsonParsed) {
+            this.jsonBody = null;
+            this.jsonParsed = false;
+        }
+        if (this.jsonDocParsed) {
+            this.jsonDoc = null;
+            this.jsonDocParsed = false;
+        }
         this.status = 200;
         this.statusText = "OK";
         this.contentType = HttpLimits.MimeHtmlUtf8;
         this.body = "";
-        this.hasBinaryBody = false;
-        this.bodyBytes = HttpContext.emptyBytes;
-        this.bodyBytesLen = 0;
+        if (this.hasBinaryBody) {
+            this.hasBinaryBody = false;
+            this.bodyBytes = HttpContext.emptyBytes;
+            this.bodyBytesLen = 0;
+        }
         List<string>? hdrs = this.headers;
-        if (hdrs != null) { hdrs.Clear(); }
+        if (hdrs != null && hdrs.Count > 0) { hdrs.Clear(); }
         this.ended = false;
         this.hijacked = false;
         this.wasHijacked = false;

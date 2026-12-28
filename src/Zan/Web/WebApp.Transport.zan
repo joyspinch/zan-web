@@ -416,6 +416,8 @@ public partial class WebApp {
                                 okBody = await upStream(this, framer, writer, request, curCtx, trace, watch);
                                 if (!okBody) { outcome = "rejected"; }
                             }
+                        } else if (!request.chunked && request.contentLength <= 0 && trace == null) {
+                            framer.Consume(headerEnd);
                         } else {
                             int bodyStage = trace != null ? trace.Begin("receive_body") : -1;
                             int bodyStatus = 0;
@@ -499,8 +501,8 @@ public partial class WebApp {
                 } finally {
                     int cleanupStage = trace != null ? trace.Begin("cleanup") : -1;
                     try {
-                        curCtx.CleanupUpload();
-                        curCtx.ReleaseResponseBuf();
+                        if (curCtx.UploadPath().Length > 0) { curCtx.CleanupUpload(); }
+                        if (curCtx.responseSb != null || curCtx.hasResponseBuf) { curCtx.ReleaseResponseBuf(); }
                     } catch (Exception failure) {
                         outcome = "cleanup_exception";
                         if (trace != null) { trace.Fail(cleanupStage, WebApp.RequestFailureCode(failure)); }

@@ -123,10 +123,21 @@ public partial class WebApp {
         return endUs;
     }
 
+    [ThreadStatic]
+    private static int t_reqShardPlusOne;
+
+    private static int CurrentRequestShard() {
+        int cached = WebApp.t_reqShardPlusOne;
+        if (cached > 0) { return cached - 1; }
+        long tid = Thread.CurrentId();
+        int idx = (int)(((tid ^ (tid >> 4) ^ (tid >> 8)) * 2654435761L) & 15);
+        WebApp.t_reqShardPlusOne = idx + 1;
+        return idx;
+    }
+
     private void CompleteDispatchMetrics(HttpContext ctx, RequestTrace? trace,
                                          long startUs, int dispatchStage, long endUs) {
-        long tid = Thread.CurrentId();
-        long _n = this.totalRequestsShards[(int)(((tid ^ (tid >> 4) ^ (tid >> 8)) * 2654435761L) & 15)].Increment();
+        long _n = this.totalRequestsShards[WebApp.CurrentRequestShard()].Increment();
         ServerMetrics? m = this.metrics;
         if (startUs <= 0 && trace == null && m == null && !this.hooks.HasAfterHooks()) {
             return;

@@ -70,6 +70,19 @@ public class WsSession : IDisposable {
         }
     }
 
+    private bool TryEnterWriteSync() {
+        AsyncLock wl = this.writeLock;
+        if (!this.open || wl == null || this.writer == null || (this.tls == null && this.client == null)) {
+            return false;
+        }
+        if (!wl.TryEnter()) { return false; }
+        if (!this.open || this.writer == null || (this.tls == null && this.client == null)) {
+            wl.Exit();
+            return false;
+        }
+        return true;
+    }
+
     private async bool EnterWriteAsync() {
         AsyncLock wl = this.writeLock;
         if (!this.open || wl == null) { return false; }
@@ -174,6 +187,72 @@ public class WsSession : IDisposable {
         return null;
     }
 
+    // 零字符串分配接收消息字节到调用方 dst[dstOffset..]：
+    // 返回 >= 0 实际负载字节数，-1 空闲超时，-2 会话已关闭/EOF，-3 dst 缓冲不足。
+    public async int RecvBytes(byte[] dst, int dstOffset, int timeoutMs = 0) {
+        if (dst == null || dstOffset < 0 || dstOffset > dst.Length) { return -3; }
+        if (this.reader == null || this.writer == null || this.asm == null) {
+            this.open = false;
+            return -2;
+        }
+        while (this.open) {
+            int total = this.reader.FrameSize();
+            while (total < 0) {
+                if (total == -2 || total == -3) {
+                    await this.Close(total == -3 ? 1009 : 1002);
+                    return -2;
+                }
+                int got = await this.reader.FillMore(timeoutMs);
+                this.Touch();
+                if (got == 0) {
+                    this.open = false;
+                    return -2;
+                }
+                if (got < 0) { return -1; }
+                total = this.reader.FrameSize();
+            }
+            if (this.asm.opcode < 0) {
+                int fastOp;
+                int fastLen;
+                if (this.reader.TryTakeFastBytes(total, true, dst, dstOffset, out fastOp, out fastLen)) {
+                    this.Touch();
+                    this.lastOpcode = fastOp;
+                    return fastLen;
+                }
+            }
+            WsFrame frame = this.reader.TakeFrame(total);
+            if (!WsFrame.ValidInbound(frame, true)) {
+                await this.Close(1002);
+                return -2;
+            }
+            if (frame.opcode == WsOpcode.Ping) {
+                bool pongOk = await this.FlushUnmaskedFrame(
+                    WsOpcode.Pong, frame.payload != null ? frame.payload : "", frame.payloadLen);
+                if (!pongOk) { return -2; }
+                continue;
+            }
+            if (frame.opcode == WsOpcode.Pong) { continue; }
+            if (frame.opcode == WsOpcode.Close) {
+                await this.SendCloseReplyAndShut(WsFrame.CloseFrame().Encode(), 2);
+                return -2;
+            }
+            int feed = this.asm.Feed(frame);
+            if (feed < 0) {
+                await this.Close(feed == -2 ? 1009 : 1002);
+                return -2;
+            }
+            if (feed == 0) { continue; }
+            this.Touch();
+            this.lastOpcode = this.asm.MessageOpcode();
+            string assembled = this.asm.Complete();
+            int n = assembled != null ? assembled.Length : 0;
+            if (n > dst.Length - dstOffset) { return -3; }
+            if (n > 0 && assembled != null) { Buffer.CopyString(assembled, 0, dst, dstOffset, n); }
+            return n;
+        }
+        return -2;
+    }
+
     private async bool SendRawBytes(byte[] encoded, int len) {
         if (encoded == null || len <= 0) { return false; }
         if (!await this.EnterWriteAsync()) { return false; }
@@ -223,58 +302,203 @@ public class WsSession : IDisposable {
     private async bool FlushUnmaskedFrame(int opcode, string data, int len) {
         if (!this.open || this.writer == null || data == null || len < 0
             || len > HttpLimits.MaxWsFrameBytes || len > data.Length) { return false; }
+        TcpClient? fastTc = this.client;
+        if (fastTc != null && this.TryEnterWriteSync()) {
+            this.writer.AppendUnmaskedFrame(opcode, data, len);
+            int sync = this.writer.TryFlushSync(fastTc);
+            if (sync >= 0) {
+                this.Touch();
+                this.ExitWrite();
+                if (this.ctx != null) { this.ctx.RecordFrame(len); }
+                return true;
+            }
+            if (sync <= -2) {
+                this.open = false;
+                this.ExitWrite();
+                return false;
+            }
+            bool slowOk = false;
+            try {
+                slowOk = await this.FlushOutLocked();
+            } finally {
+                this.ExitWrite();
+            }
+            if (slowOk && this.ctx != null) { this.ctx.RecordFrame(len); }
+            return slowOk;
+        }
         if (!await this.EnterWriteAsync()) { return false; }
         bool ok = false;
         try {
             this.writer.AppendUnmaskedFrame(opcode, data, len);
-            TcpClient? tc = this.client;
-            TlsStream? ts = this.tls;
-            if (tc != null) {
-                int sync = this.writer.TryFlushSync(tc);
-                if (sync >= 0) {
-                    this.Touch();
-                    ok = true;
-                } else if (sync <= -2) {
-                    this.open = false;
-                } else {
-                    ok = await this.FlushOutLocked();
-                }
-            } else if (ts != null) {
-                int want = this.writer.len;
-                long sr = ts.TrySendViewSyncRaw(new StringView((nint)this.writer.buf, want));
-                if (sr == (long)want) {
-                    this.writer.len = 0;
-                    this.Touch();
-                    ok = true;
-                } else if (sr == -1L) {
-                    this.open = false;
-                } else {
-                    int sent = sr <= -2L ? (int)((-sr) - 2L) : (sr > 0L ? (int)sr : 0);
-                    if (sent > 0 && sent <= want) {
-                        int rem = want - sent;
-                        if (rem > 0) { Buffer.BlockCopy(this.writer.buf, sent, this.writer.buf, 0, rem); }
-                        this.writer.len = rem;
-                    }
-                    if (this.writer.len == 0) {
-                        int flushed = await ts.SendBytesAsync(this.writer.buf, 0, 0);
-                        if (flushed < 0) {
-                            this.open = false;
-                        } else {
-                            this.Touch();
-                            ok = true;
-                        }
-                    } else {
-                        ok = await this.FlushOutLocked();
-                    }
-                }
-            } else {
-                this.open = false;
-            }
+            ok = await this.FlushCurrentWriterLocked();
         } finally {
             this.ExitWrite();
         }
         if (ok && this.ctx != null) {
             this.ctx.RecordFrame(len);
+        }
+        return ok;
+    }
+
+    private async bool FlushCurrentWriterLocked() {
+        TcpClient? tc = this.client;
+        TlsStream? ts = this.tls;
+        if (tc != null) {
+            int sync = this.writer.TryFlushSync(tc);
+            if (sync >= 0) {
+                this.Touch();
+                return true;
+            }
+            if (sync <= -2) {
+                this.open = false;
+                return false;
+            }
+            return await this.FlushOutLocked();
+        }
+        if (ts != null) {
+            int want = this.writer.len;
+            long sr = ts.TrySendViewSyncRaw(new StringView((nint)this.writer.buf, want));
+            if (sr == (long)want) {
+                this.writer.len = 0;
+                this.Touch();
+                return true;
+            }
+            if (sr == -1L) {
+                this.open = false;
+                return false;
+            }
+            int sent = sr <= -2L ? (int)((-sr) - 2L) : (sr > 0L ? (int)sr : 0);
+            if (sent > 0 && sent <= want) {
+                int rem = want - sent;
+                if (rem > 0) { Buffer.BlockCopy(this.writer.buf, sent, this.writer.buf, 0, rem); }
+                this.writer.len = rem;
+            }
+            if (this.writer.len == 0) {
+                int flushed = await ts.SendBytesAsync(this.writer.buf, 0, 0);
+                if (flushed < 0) {
+                    this.open = false;
+                    return false;
+                }
+                this.Touch();
+                return true;
+            }
+            return await this.FlushOutLocked();
+        }
+        this.open = false;
+        return false;
+    }
+
+    public async bool SendBytes(byte[] data, int offset, int len, int opcode = WsOpcode.Binary) {
+        if (!this.open || this.writer == null || data == null || offset < 0 || len < 0
+            || len > HttpLimits.MaxWsFrameBytes || offset + len > data.Length) { return false; }
+        TcpClient? fastTc = this.client;
+        if (fastTc != null && this.TryEnterWriteSync()) {
+            this.writer.AppendUnmaskedFrameBytes(opcode, data, offset, len);
+            int sync = this.writer.TryFlushSync(fastTc);
+            if (sync >= 0) {
+                this.Touch();
+                this.ExitWrite();
+                if (this.ctx != null) { this.ctx.RecordFrame(len); }
+                return true;
+            }
+            if (sync <= -2) {
+                this.open = false;
+                this.ExitWrite();
+                return false;
+            }
+            bool slowOk = false;
+            try {
+                slowOk = await this.FlushOutLocked();
+            } finally {
+                this.ExitWrite();
+            }
+            if (slowOk && this.ctx != null) { this.ctx.RecordFrame(len); }
+            return slowOk;
+        }
+        if (!await this.EnterWriteAsync()) { return false; }
+        bool ok = false;
+        try {
+            this.writer.AppendUnmaskedFrameBytes(opcode, data, offset, len);
+            ok = await this.FlushCurrentWriterLocked();
+        } finally {
+            this.ExitWrite();
+        }
+        if (ok && this.ctx != null) {
+            this.ctx.RecordFrame(len);
+        }
+        return ok;
+    }
+
+    internal async bool SendPreframed(byte[] frameBytes, int frameLen, int payloadLen) {
+        if (!this.open || this.writer == null || frameBytes == null || frameLen <= 0 || frameLen > frameBytes.Length) {
+            return false;
+        }
+        TcpClient? fastTc = this.client;
+        if (fastTc != null && this.TryEnterWriteSync()) {
+            if (this.writer.len == 0) {
+                int sent = fastTc.TrySendBytesSync(frameBytes, 0, frameLen);
+                if (sent == frameLen) {
+                    this.Touch();
+                    this.ExitWrite();
+                    if (this.ctx != null) { this.ctx.RecordFrame(payloadLen); }
+                    return true;
+                }
+                if (sent <= -2) {
+                    this.open = false;
+                    this.ExitWrite();
+                    return false;
+                }
+                int off = sent > 0 ? sent : 0;
+                this.writer.AppendBytes(frameBytes, off, frameLen - off);
+            } else {
+                this.writer.AppendBytes(frameBytes, 0, frameLen);
+                int sync = this.writer.TryFlushSync(fastTc);
+                if (sync >= 0) {
+                    this.Touch();
+                    this.ExitWrite();
+                    if (this.ctx != null) { this.ctx.RecordFrame(payloadLen); }
+                    return true;
+                }
+                if (sync <= -2) {
+                    this.open = false;
+                    this.ExitWrite();
+                    return false;
+                }
+            }
+            bool slowOk = false;
+            try {
+                slowOk = await this.FlushOutLocked();
+            } finally {
+                this.ExitWrite();
+            }
+            if (slowOk && this.ctx != null) { this.ctx.RecordFrame(payloadLen); }
+            return slowOk;
+        }
+        if (!await this.EnterWriteAsync()) { return false; }
+        bool ok = false;
+        try {
+            TcpClient? tc = this.client;
+            if (tc != null && this.writer.len == 0) {
+                int sent = tc.TrySendBytesSync(frameBytes, 0, frameLen);
+                if (sent == frameLen) {
+                    this.Touch();
+                    ok = true;
+                } else if (sent <= -2) {
+                    this.open = false;
+                } else {
+                    int off = sent > 0 ? sent : 0;
+                    this.writer.AppendBytes(frameBytes, off, frameLen - off);
+                    ok = await this.FlushOutLocked();
+                }
+            } else {
+                this.writer.AppendBytes(frameBytes, 0, frameLen);
+                ok = await this.FlushCurrentWriterLocked();
+            }
+        } finally {
+            this.ExitWrite();
+        }
+        if (ok && this.ctx != null) {
+            this.ctx.RecordFrame(payloadLen);
         }
         return ok;
     }
