@@ -341,7 +341,7 @@ public partial class HttpContext {
         int stage = trace != null ? trace.Begin("pack_response") : -1;
         if (trace != null && trace.Id() > 0) { this.SetHeader("X-Zan-Request-Profile", Convert.ToString(trace.Id())); }
         bool statusBodyless = this.StatusForbidsBody();
-        bool omitBody = this.method == "HEAD" || statusBodyless;
+        bool omitBody = statusBodyless || (!object.ReferenceEquals(this.method, "GET") && this.method == "HEAD");
         bool forbidFraming = statusBodyless && this.status != 304;
         StringBuilder? pooled = this.connResponseSb;
         StringBuilder sb;
@@ -352,7 +352,7 @@ public partial class HttpContext {
         } else {
             sb = HttpBufferPool.Rent();
         }
-        if (this.status == 200 && this.statusText == "OK") {
+        if (this.status == 200 && (object.ReferenceEquals(this.statusText, "OK") || this.statusText == "OK")) {
             sb.Append("HTTP/1.1 200 OK\r\nContent-Type: ");
         } else {
             sb.Append("HTTP/1.1 ");
@@ -362,7 +362,11 @@ public partial class HttpContext {
             sb.Append("\r\nContent-Type: ");
         }
         string ct = this.contentType;
-        if (ct == HttpLimits.MimeJson || ct == HttpLimits.MimeHtmlUtf8
+        if (object.ReferenceEquals(ct, HttpLimits.MimePlainUtf8)
+            || object.ReferenceEquals(ct, HttpLimits.MimeJson)
+            || object.ReferenceEquals(ct, HttpLimits.MimeHtmlUtf8)
+            || object.ReferenceEquals(ct, HttpLimits.MimeXmlUtf8)
+            || ct == HttpLimits.MimeJson || ct == HttpLimits.MimeHtmlUtf8
             || ct == HttpLimits.MimePlainUtf8 || ct == HttpLimits.MimeXmlUtf8) {
             sb.Append(ct);
         } else {
