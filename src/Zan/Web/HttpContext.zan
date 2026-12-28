@@ -54,6 +54,7 @@ public partial class HttpContext : IDisposable {
     internal StringBuilder? connResponseSb;
     internal StringBuilder? responseSb;
     internal bool hasResponseBuf;
+    internal bool hasSplitBinaryBody;
     internal byte[] responseBuf = HttpContext.emptyBytes;
     internal int responseLen;
 
@@ -118,6 +119,7 @@ public partial class HttpContext : IDisposable {
         this.connResponseSb = null;
         this.responseSb = null;
         this.hasResponseBuf = false;
+        this.hasSplitBinaryBody = false;
         this.responseBuf = HttpContext.emptyBytes;
         this.responseLen = 0;
         this.conn = null;
@@ -138,7 +140,7 @@ public partial class HttpContext : IDisposable {
     // 长连接复用上下文：原地重置所有请求级字段与集合（保留底层连接与已分配 Map/List 容器，空容器免 Clear 调用）。
     public void ResetForRequest(HttpRequest req, string remoteIp) {
         if (this.uploadPath.Length > 0) { this.CleanupUpload(); }
-        if (this.responseSb != null || this.hasResponseBuf) { this.ReleaseResponseBuf(); }
+        if (this.responseSb != null || this.hasResponseBuf || this.hasSplitBinaryBody) { this.ReleaseResponseBuf(); }
         this.Trace = null;
         this.request = req;
         this.method = req.method;

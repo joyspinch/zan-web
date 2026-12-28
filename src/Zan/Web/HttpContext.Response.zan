@@ -24,6 +24,7 @@ public partial class HttpContext {
             this.hasResponseBuf = false;
             HttpBufferPool.ReturnBytes(rb);
         }
+        this.hasSplitBinaryBody = false;
         this.responseLen = 0;
     }
 
@@ -37,6 +38,11 @@ public partial class HttpContext {
             return StringView.FromBytes(this.responseBuf, 0, this.responseLen);
         }
         return StringView.Empty();
+    }
+
+    internal StringView SplitBinaryBodyView() {
+        if (!this.hasSplitBinaryBody || this.bodyBytesLen <= 0) { return StringView.Empty(); }
+        return StringView.FromBytes(this.bodyBytes, 0, this.bodyBytesLen);
     }
 
     internal bool ResetFailedResponse() {
@@ -300,7 +306,150 @@ public partial class HttpContext {
         this.Json(Json.Obj<string, string, T>("code", code, "msg", msg, "data", data));
     }
 
+    private static bool ScanCanonicalJsonString(Span<byte> pb, int n, ref int pos) {
+        pos = pos + 1;
+        while (pos < n) {
+            int ch = (int)pb[pos];
+            if (ch == 34) { pos = pos + 1; return true; }
+            if (ch < 32) { return false; }
+            if (ch == 92) {
+                pos = pos + 1;
+                if (pos >= n) { return false; }
+                int esc = (int)pb[pos];
+                bool ok = esc == 34 || esc == 92 || esc == 98 || esc == 102
+                    || esc == 110 || esc == 114 || esc == 116;
+                if (!ok) { return false; }
+                pos = pos + 1;
+            } else {
+                pos = pos + 1;
+            }
+        }
+        return false;
+    }
+
+    // 单遍零分配校验 data 是否为规范紧凑 JSON（无额外空白、标准转义、64 位十进制整数），
+    // 命中时直接以 JsonRaw 单遍写入响应，与 ParseLenient + Serialize 输出逐字节完全一致。
+    private static bool IsCanonicalCompactJson(string s) {
+        if (s == null) { return false; }
+        int n = s.Length;
+        if (n == 0) { return false; }
+        if (s == "null" || s == "{}" || s == "[]" || s == "true" || s == "false") { return true; }
+        Span<byte> pb = new Span<byte>((nint)s, n);
+        ulong containerIsObj = 0UL;
+        int depth = 0;
+        int pos = 0;
+        int state = 0;
+        while (true) {
+            if (state == 0) {
+                if (pos >= n) { return false; }
+                int c = (int)pb[pos];
+                if (c == 34) {
+                    if (!HttpContext.ScanCanonicalJsonString(pb, n, ref pos)) { return false; }
+                    state = 3;
+                } else if (c == 123) {
+                    if (depth >= 62) { return false; }
+                    pos = pos + 1;
+                    if (pos < n && (int)pb[pos] == 125) {
+                        pos = pos + 1;
+                        state = 3;
+                    } else {
+                        containerIsObj = containerIsObj | (1UL << depth);
+                        depth = depth + 1;
+                        state = 1;
+                    }
+                } else if (c == 91) {
+                    if (depth >= 62) { return false; }
+                    pos = pos + 1;
+                    if (pos < n && (int)pb[pos] == 93) {
+                        pos = pos + 1;
+                        state = 3;
+                    } else {
+                        containerIsObj = containerIsObj & ~(1UL << depth);
+                        depth = depth + 1;
+                        state = 0;
+                    }
+                } else if (c == 116) {
+                    if (pos + 4 > n || (int)pb[pos + 1] != 114 || (int)pb[pos + 2] != 117 || (int)pb[pos + 3] != 101) {
+                        return false;
+                    }
+                    pos = pos + 4;
+                    state = 3;
+                } else if (c == 102) {
+                    if (pos + 5 > n || (int)pb[pos + 1] != 97 || (int)pb[pos + 2] != 108 || (int)pb[pos + 3] != 115 || (int)pb[pos + 4] != 101) {
+                        return false;
+                    }
+                    pos = pos + 5;
+                    state = 3;
+                } else if (c == 110) {
+                    if (pos + 4 > n || (int)pb[pos + 1] != 117 || (int)pb[pos + 2] != 108 || (int)pb[pos + 3] != 108) {
+                        return false;
+                    }
+                    pos = pos + 4;
+                    state = 3;
+                } else if (c == 45 || (c >= 48 && c <= 57)) {
+                    if (c == 45) {
+                        pos = pos + 1;
+                        if (pos >= n) { return false; }
+                        int d0 = (int)pb[pos];
+                        if (d0 < 49 || d0 > 57) { return false; }
+                        int digits = 1;
+                        pos = pos + 1;
+                        while (pos < n) {
+                            int d = (int)pb[pos];
+                            if (d < 48 || d > 57) { break; }
+                            digits = digits + 1;
+                            if (digits > 18) { return false; }
+                            pos = pos + 1;
+                        }
+                    } else if (c == 48) {
+                        pos = pos + 1;
+                    } else {
+                        int digits = 1;
+                        pos = pos + 1;
+                        while (pos < n) {
+                            int d = (int)pb[pos];
+                            if (d < 48 || d > 57) { break; }
+                            digits = digits + 1;
+                            if (digits > 18) { return false; }
+                            pos = pos + 1;
+                        }
+                    }
+                    state = 3;
+                } else {
+                    return false;
+                }
+            } else if (state == 1) {
+                if (pos >= n || (int)pb[pos] != 34) { return false; }
+                if (!HttpContext.ScanCanonicalJsonString(pb, n, ref pos)) { return false; }
+                if (pos >= n || (int)pb[pos] != 58) { return false; }
+                pos = pos + 1;
+                state = 0;
+            } else {
+                if (depth == 0) { return pos == n; }
+                if (pos >= n) { return false; }
+                int sep = (int)pb[pos];
+                bool inObj = ((containerIsObj >> (depth - 1)) & 1UL) != 0UL;
+                if (sep == 44) {
+                    pos = pos + 1;
+                    state = inObj ? 1 : 0;
+                } else if (inObj && sep == 125) {
+                    pos = pos + 1;
+                    depth = depth - 1;
+                } else if (!inObj && sep == 93) {
+                    pos = pos + 1;
+                    depth = depth - 1;
+                } else {
+                    return false;
+                }
+            }
+        }
+    }
+
     public void Api(string code, string msg, string data) {
+        if (HttpContext.IsCanonicalCompactJson(data)) {
+            this.Json(Json.Obj<string, string, JsonRaw>("code", code, "msg", msg, "data", Json.Raw(data)));
+            return;
+        }
         ApiEnvelope o = new ApiEnvelope();
         o.code = code;
         o.msg = msg;
@@ -334,7 +483,15 @@ public partial class HttpContext {
     }
 
     public void BuildResponseDirect(bool keepAlive) {
-        if (this.responseSb != null || this.hasResponseBuf) {
+        this.BuildResponseDirectCore(keepAlive, false);
+    }
+
+    internal void BuildResponseDirectWire(bool keepAlive) {
+        this.BuildResponseDirectCore(keepAlive, true);
+    }
+
+    private void BuildResponseDirectCore(bool keepAlive, bool allowSplitBinary) {
+        if (this.responseSb != null || this.hasResponseBuf || this.hasSplitBinaryBody) {
             this.ReleaseResponseBuf();
         }
         RequestTrace? trace = this.Trace;
@@ -414,22 +571,29 @@ public partial class HttpContext {
             int bodyLen = omitBody ? 0 : this.BodyLength();
             if (bodyLen < 0) { bodyLen = 0; }
             if (bodyLen > this.bodyBytes.Length) { bodyLen = this.bodyBytes.Length; }
-            if (bodyLen > 2147483591 - headLen) { bodyLen = 2147483591 - headLen; }
-            int total = headLen + bodyLen;
-            byte[] buf = HttpBufferPool.RentBytes(total);
-            Buffer.CopyView(new StringView(sb.BufferPtr(), headLen), buf, 0);
-            if (sb.Length <= 131072 && this.connResponseSb == null) {
-                sb.Clear();
-                this.connResponseSb = sb;
+            if (allowSplitBinary && (bodyLen == 0 || bodyLen > 32768)) {
+                this.responseSb = sb;
+                this.responseLen = headLen;
+                this.hasSplitBinaryBody = bodyLen > 0;
+                this.bodyBytesLen = bodyLen;
             } else {
-                HttpBufferPool.Return(sb);
+                if (bodyLen > 2147483591 - headLen) { bodyLen = 2147483591 - headLen; }
+                int total = headLen + bodyLen;
+                byte[] buf = HttpBufferPool.RentBytes(total);
+                Buffer.CopyView(new StringView(sb.BufferPtr(), headLen), buf, 0);
+                if (sb.Length <= 131072 && this.connResponseSb == null) {
+                    sb.Clear();
+                    this.connResponseSb = sb;
+                } else {
+                    HttpBufferPool.Return(sb);
+                }
+                if (bodyLen > 0) {
+                    Buffer.BlockCopy(this.bodyBytes, 0, buf, headLen, bodyLen);
+                }
+                this.responseBuf = buf;
+                this.hasResponseBuf = true;
+                this.responseLen = total;
             }
-            if (bodyLen > 0) {
-                Buffer.BlockCopy(this.bodyBytes, 0, buf, headLen, bodyLen);
-            }
-            this.responseBuf = buf;
-            this.hasResponseBuf = true;
-            this.responseLen = total;
         } else {
             if (!omitBody && this.body != null && this.body.Length > 0) {
                 sb.Append(this.body);

@@ -8,18 +8,20 @@ namespace Zan.Web;
 public class Route {
     internal string method;
     internal string pattern;
-    private List<string> segs = new List<string>();
+    private List<string>? segs = null;
     // 逐段预提取的参数名（若为 "{id}" 则存 "id"，静态段存 ""，避免运行时重复 Substring）
-    private List<string> paramNames = new List<string>();
+    private List<string>? paramNames = null;
     internal string[] segArr = new string[0];
     internal string[] paramNameArr = new string[0];
     internal int segCount;
+    internal int paramCount;
+    internal bool isPlainFast = true;
     private HttpHandler? handler;
     private SyncHttpHandler? syncHandler;
     private SyncHttpAction? syncAction;
     internal string key;
     private string policyKey;
-    private string action;  // "Controller.Method" -- for docs / menu / diagnostics
+    internal string action;  // "Controller.Method" -- for docs / menu / diagnostics
 
     // 正则路由属性
     private bool isRegex;
@@ -47,36 +49,63 @@ public class Route {
     private StrMap meta;
 
     // 路由平坦表紧凑索引。
-    private int idx;
+    internal int idx;
 
     internal static WebRateCheckFn? defaultRateCheck;
     internal static WebLockAcquireFn? defaultLockAcquire;
     internal static WebLockReleaseFn? defaultLockRelease;
     internal static WebUploadStreamFn? defaultUploadStream;
 
+    private void RefreshPlainFast() {
+        this.isPlainFast = !this.needsLogin && !this.needsAuth
+            && this.rateLimit <= 0 && this.maxConcurrency <= 0
+            && (this.lockScope == null || this.lockScope.Length == 0)
+            && !this.streamUpload;
+    }
+
     private void InitPathSegments(string pattern) {
-        this.segs = Router.SplitPath(pattern);
-        int cnt = this.segs.Count;
-        this.paramNames = new List<string>();
+        this.segs = null;
+        this.paramNames = null;
+        int n = pattern != null ? pattern.Length : 0;
+        int cnt = 0;
+        if (n > 0) {
+            Span<byte> pb = new Span<byte>((nint)pattern, n);
+            int i = 0;
+            while (i < n) {
+                while (i < n && pb[i] == 47) { i = i + 1; }
+                if (i < n) {
+                    cnt = cnt + 1;
+                    while (i < n && pb[i] != 47) { i = i + 1; }
+                }
+            }
+        }
         this.segArr = new string[cnt];
         this.paramNameArr = new string[cnt];
         this.segCount = cnt;
+        int pcount = 0;
         bool hasTypeHint = false;
-        for (int si = 0; si < cnt; si = si + 1) {
-            string sp = this.segs[si];
-            this.segArr[si] = sp;
-            if (sp.Length > 2 && sp[0] == '{' && sp[sp.Length - 1] == '}') {
-                int colon = sp.IndexOf(":");
-                int end = colon > 1 ? colon : sp.Length - 1;
-                string pn = sp.Substring(1, end - 1);
-                this.paramNames.Add(pn);
-                this.paramNameArr[si] = pn;
-                hasTypeHint = hasTypeHint || colon > 1;
-            } else {
-                this.paramNames.Add("");
-                this.paramNameArr[si] = "";
+        if (cnt > 0 && pattern != null) {
+            Span<byte> pb = new Span<byte>((nint)pattern, n);
+            int pos = 0;
+            for (int si = 0; si < cnt; si = si + 1) {
+                while (pos < n && pb[pos] == 47) { pos = pos + 1; }
+                int start = pos;
+                while (pos < n && pb[pos] != 47) { pos = pos + 1; }
+                string sp = pattern.Substring(start, pos - start);
+                this.segArr[si] = sp;
+                if (sp.Length > 2 && sp[0] == '{' && sp[sp.Length - 1] == '}') {
+                    int colon = sp.IndexOf(":");
+                    int end = colon > 1 ? colon : sp.Length - 1;
+                    string pn = sp.Substring(1, end - 1);
+                    this.paramNameArr[si] = pn;
+                    pcount = pcount + 1;
+                    hasTypeHint = hasTypeHint || colon > 1;
+                } else {
+                    this.paramNameArr[si] = "";
+                }
             }
         }
+        this.paramCount = pcount;
         if (hasTypeHint) {
             // OpenAPI path placeholders and the matching parameter names must agree.
             StringBuilder path = new StringBuilder();
@@ -123,11 +152,12 @@ public class Route {
         this.method = method != null ? method : "";
         this.pattern = pattern != null ? pattern : "";
         if (isRegex) {
-            this.segs = new List<string>();
-            this.paramNames = new List<string>();
+            this.segs = null;
+            this.paramNames = null;
             this.segArr = new string[0];
             this.paramNameArr = new string[0];
             this.segCount = 0;
+            this.paramCount = 0;
         } else {
             this.InitPathSegments(this.pattern);
         }
@@ -174,6 +204,7 @@ public class Route {
     public Route Limit(int maxPerWindow) {
         this.rateLimit = maxPerWindow;
         if (maxPerWindow > 0) { Route.defaultRateCheck = WebApp.CheckRouteRateLimit; }
+        this.RefreshPlainFast();
         return this;
     }
     // 同时设限流上限与维度（"route"/"uid"/"ip"）。
@@ -181,6 +212,7 @@ public class Route {
         this.rateLimit = maxPerWindow;
         this.rateScope = scope;
         if (maxPerWindow > 0) { Route.defaultRateCheck = WebApp.CheckRouteRateLimit; }
+        this.RefreshPlainFast();
         return this;
     }
     // 只设限流维度不改上限。
@@ -191,19 +223,21 @@ public class Route {
         if (this.maxConcurrency > 0 && this.activeInFlight == null) {
             this.activeInFlight = new AtomicInt(0);
         }
+        this.RefreshPlainFast();
         return this;
     }
     // 要求已解析的登录用户（未登录 401）。
-    public Route Login() { this.needsLogin = true; return this; }
+    public Route Login() { this.needsLogin = true; this.isPlainFast = false; return this; }
     // 要求登录 + 对 `action` 的权限（无权 403）；蕴含 Login。
-    public Route Auth() { this.needsAuth = true; this.needsLogin = true; return this; }
+    public Route Auth() { this.needsAuth = true; this.needsLogin = true; this.isPlainFast = false; return this; }
     // 请求锁维度："" 无 | "user" 用户级 | "global" 全局。
     public Route Lock(string scope) {
-        this.lockScope = scope;
-        if (scope != null && scope.Length > 0) {
+        this.lockScope = scope != null ? scope : "";
+        if (this.lockScope.Length > 0) {
             Route.defaultLockAcquire = WebApp.TryAcquireRouteLock;
             Route.defaultLockRelease = WebApp.ReleaseRouteLock;
         }
+        this.RefreshPlainFast();
         return this;
     }
     public Route LockMs(int ms) {
@@ -213,6 +247,7 @@ public class Route {
     // 请求体流式写盘而非驻留内存（大文件上传）。
     public Route Upload() {
         this.streamUpload = true;
+        this.isPlainFast = false;
         Route.defaultUploadStream = WebApp.ReceiveStreamUploadStatic;
         return this;
     }
@@ -257,8 +292,22 @@ public class Route {
 
     public string Method() { return this.method; }
     public string Pattern() { return this.pattern; }
-    public List<string> Segs() { return this.segs; }
-    public List<string> ParamNames() { return this.paramNames; }
+    public List<string> Segs() {
+        List<string>? s = this.segs;
+        if (s != null) { return s; }
+        s = new List<string>(this.segCount);
+        for (int i = 0; i < this.segCount; i = i + 1) { s.Add(this.segArr[i]); }
+        this.segs = s;
+        return s;
+    }
+    public List<string> ParamNames() {
+        List<string>? p = this.paramNames;
+        if (p != null) { return p; }
+        p = new List<string>(this.segCount);
+        for (int i = 0; i < this.segCount; i = i + 1) { p.Add(this.paramNameArr[i]); }
+        this.paramNames = p;
+        return p;
+    }
     public HttpHandler? Handler() { return this.handler; }
     public SyncHttpHandler? SyncHandler() { return this.syncHandler; }
     public SyncHttpAction? SyncActionHandler() { return this.syncAction; }

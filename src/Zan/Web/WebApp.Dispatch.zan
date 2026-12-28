@@ -100,7 +100,7 @@ public partial class WebApp {
 
     private long FinalizeDispatchedRoute(HttpContext ctx, int rIdx, long startUs,
                                          bool keepAlive, int handlerStage, bool errLogged,
-                                         bool buildWire = true) {
+                                         bool buildWire = true, bool allowSplitBinary = false) {
         RequestTrace? trace = ctx.Trace;
         if (!ctx.Ended()) {
             if (trace != null) { trace.Fail(handlerStage, "no_response"); }
@@ -119,8 +119,62 @@ public partial class WebApp {
         if (!ctx.MetricsExcluded() && this.router.HasStats()) {
             this.router.RecordHit(rIdx, endUs - startUs);
         }
-        if (buildWire) { ctx.BuildResponseDirect(keepAlive); }
+        if (buildWire) {
+            if (allowSplitBinary) { ctx.BuildResponseDirectWire(keepAlive); }
+            else { ctx.BuildResponseDirect(keepAlive); }
+        }
         return endUs;
+    }
+
+    internal bool IsPlainFastApp(HttpRequest req) {
+        if (this.globalLimit > 0 || this.maxInFlight > 0 || this.metrics != null
+            || this.forwardedEnabledFn != null
+            || this.hooks.HasBeforeHooks() || this.hooks.HasAfterHooks()
+            || this.router.HasStats()) {
+            return false;
+        }
+        if (this.authResolver == null && this.sessionStorage == null) {
+            return true;
+        }
+        return req.authorization.Length == 0 && req.cookie.Length == 0 && req.rawHeaders.Length == 0;
+    }
+
+    internal bool TryServePlainFastSync(HttpContext ctx, Route route, bool keepAlive, out PendingDispatch? pending) {
+        pending = null;
+        ctx.SetRoute(route.action, route.pattern, route.idx);
+        SyncHttpAction? syncAction = route.SyncActionHandler();
+        try {
+            if (syncAction != null) {
+                syncAction(ctx);
+            } else {
+                SyncHttpHandler? syncH = route.SyncHandler();
+                if (syncH == null || !syncH(ctx)) {
+                    HttpHandler? h = route.Handler();
+                    if (h != null) {
+                        Task t = h(ctx);
+                        if (Task.CheckCompleted((object)t) == 0) {
+                            pending = new PendingDispatch(t, route, route.idx, null, false, false, -1, 0L, keepAlive, true, true);
+                            return false;
+                        }
+                        t.Wait();
+                    }
+                }
+            }
+        } catch (Exception failure) {
+            bool _logged = this.ApplyRequestFailure(ctx, null, -1, failure);
+        } catch {
+            bool _logged = this.ApplyRequestFailure(ctx, null, -1);
+        }
+        if (!ctx.Ended()) {
+            try { Console.WriteLine("[WebApp ERROR] handler produced no response"); } catch { /* best-effort: ignore non-fatal log/telemetry write failure */ }
+            ctx.Status(500, "Internal Server Error");
+            ctx.Json(this.ErrorBody(500, "500", "handler produced no response"));
+        }
+        if (!ctx.MetricsExcluded()) {
+            ctx.BuildResponseDirectWire(keepAlive);
+        }
+        long _n = this.totalRequestsShards[WebApp.CurrentRequestShard()].Increment();
+        return true;
     }
 
     [ThreadStatic]
@@ -239,23 +293,26 @@ public partial class WebApp {
     }
 
     // 纯同步请求派发快路径（零协程分配、零协程调度切换）：
-    // 若门控及处理器均可同步完成则直接完成并构建响应返回 true；
-    // 若处理器需要 await 或门控需异步解析则安全回退返回 false（且绝不重复执行 Before 钩子或 syncHandler）。
+    // 若门控及处理器均可同步完成（含立即完成的 HttpHandler 委托）则直接完成并构建响应返回 true；
+    // 若处理器真正挂起于异步 I/O，则通过 PendingDispatch 将活跃锁/并发租约无损移交 FinishPendingDispatch。
     private bool TryDispatchSync(HttpContext ctx, Route? route, bool keepAlive,
                                  bool gatePassed, bool gateRejected,
                                  out bool gateAlreadyPassed, out bool syncHandlerTried,
-                                 bool buildWire = true) {
+                                 bool buildWire, bool allowAsyncDelegate, bool allowSplitBinary,
+                                 out PendingDispatch? pending) {
         gateAlreadyPassed = gatePassed;
         syncHandlerTried = false;
+        pending = null;
+        RequestTrace? trace = ctx.Trace;
+        bool canRunAsyncDelegate = allowAsyncDelegate && trace == null;
         if (!gateRejected && !gatePassed && !this.CanGateSync(ctx, route)) {
             return false;
         }
-        if (!gateRejected && route != null
+        if (!gateRejected && route != null && !canRunAsyncDelegate
             && route.SyncActionHandler() == null && route.SyncHandler() == null) {
             return false;
         }
 
-        RequestTrace? trace = ctx.Trace;
         ServerMetrics? m = this.metrics;
         bool needTiming = trace != null || m != null || this.router.HasStats() || this.hooks.HasAfterHooks();
         long startUs = needTiming ? Stopwatch.GetMicroseconds() : 0L;
@@ -263,6 +320,7 @@ public partial class WebApp {
         int concShard = m != null ? m.EnterShard() : -1;
         long endUs = 0;
         bool needAsyncFallback = false;
+        bool handedOffAsync = false;
         bool appConcEntered = false;
         bool routeConcEntered = false;
         try {
@@ -287,7 +345,21 @@ public partial class WebApp {
                             } else {
                                 syncHandlerTried = true;
                                 if (syncH == null || !syncH(ctx)) {
-                                    needAsyncFallback = true;
+                                    if (canRunAsyncDelegate) {
+                                        HttpHandler? h = route.Handler();
+                                        if (h != null) {
+                                            Task t = h(ctx);
+                                            if (Task.CheckCompleted((object)t) == 0) {
+                                                pending = new PendingDispatch(t, route, rIdx, lockLease, appConcEntered, routeConcEntered, concShard, startUs, keepAlive, buildWire, allowSplitBinary);
+                                                handedOffAsync = true;
+                                                needAsyncFallback = true;
+                                            } else {
+                                                t.Wait();
+                                            }
+                                        }
+                                    } else {
+                                        needAsyncFallback = true;
+                                    }
                                 }
                             }
                         } catch (Exception failure) {
@@ -295,21 +367,25 @@ public partial class WebApp {
                         } catch {
                             errLogged = this.ApplyRequestFailure(ctx, trace, handlerStage);
                         } finally {
-                            if (trace != null) { trace.End(handlerStage); }
-                            WebLockReleaseFn? rel = Route.defaultLockRelease;
-                            if (lockLease != null && rel != null) {
-                                rel(this, lockLease);
+                            if (!handedOffAsync) {
+                                if (trace != null) { trace.End(handlerStage); }
+                                WebLockReleaseFn? rel = Route.defaultLockRelease;
+                                if (lockLease != null && rel != null) {
+                                    rel(this, lockLease);
+                                }
                             }
                         }
                         if (!needAsyncFallback) {
-                            endUs = this.FinalizeDispatchedRoute(ctx, rIdx, startUs, keepAlive, handlerStage, errLogged, buildWire);
+                            endUs = this.FinalizeDispatchedRoute(ctx, rIdx, startUs, keepAlive, handlerStage, errLogged, buildWire, allowSplitBinary);
                         }
                     }
                 }
             }
         } finally {
-            this.LeaveConcurrency(route, appConcEntered, routeConcEntered);
-            if (m != null) { m.LeaveShard(concShard); }
+            if (!handedOffAsync) {
+                this.LeaveConcurrency(route, appConcEntered, routeConcEntered);
+                if (m != null) { m.LeaveShard(concShard); }
+            }
         }
         if (needAsyncFallback) {
             return false;
@@ -318,9 +394,35 @@ public partial class WebApp {
         return true;
     }
 
+    internal async void FinishPendingDispatch(HttpContext ctx, PendingDispatch p) {
+        ServerMetrics? m = this.metrics;
+        long endUs = 0;
+        bool errLogged = false;
+        try {
+            try {
+                await p.task;
+            } catch (Exception failure) {
+                errLogged = this.ApplyRequestFailure(ctx, null, -1, failure);
+            } catch {
+                errLogged = this.ApplyRequestFailure(ctx, null, -1);
+            } finally {
+                WebLockReleaseFn? rel = Route.defaultLockRelease;
+                if (p.lockLease != null && rel != null) {
+                    rel(this, p.lockLease);
+                }
+            }
+            endUs = this.FinalizeDispatchedRoute(ctx, p.rIdx, p.startUs, p.keepAlive, -1, errLogged, p.buildWire, p.allowSplitBinary);
+        } finally {
+            this.LeaveConcurrency(p.route, p.appConcEntered, p.routeConcEntered);
+            if (m != null && p.concShard >= 0) { m.LeaveShard(p.concShard); }
+        }
+        this.CompleteDispatchMetrics(ctx, null, p.startUs, -1, endUs);
+    }
+
     private async void Dispatch(HttpContext ctx, Route? route, bool keepAlive,
                                 bool gatePassed = false, bool gateRejected = false,
-                                bool skipSync = false, bool buildWire = true) {
+                                bool skipSync = false, bool buildWire = true,
+                                bool allowSplitBinary = false) {
         RequestTrace? trace = ctx.Trace;
         ServerMetrics? m = this.metrics;
         bool needTiming = trace != null || m != null || this.router.HasStats() || this.hooks.HasAfterHooks();
@@ -365,7 +467,7 @@ public partial class WebApp {
                                 rel(this, lockLease);
                             }
                         }
-                        endUs = this.FinalizeDispatchedRoute(ctx, rIdx, startUs, keepAlive, handlerStage, errLogged, buildWire);
+                        endUs = this.FinalizeDispatchedRoute(ctx, rIdx, startUs, keepAlive, handlerStage, errLogged, buildWire, allowSplitBinary);
                     }
                 }
             }
@@ -610,10 +712,14 @@ public partial class WebApp {
         string path = ctx.Path();
         if (this.IsApiPath(path)) { return false; }
         if (ctx.Method() != "GET") { return false; }
-        if (ctx.Header("HX-Request").Length > 0) { return false; }
-        if (ctx.Header("X-Requested-With").Length > 0) { return false; }
-        if (ctx.Header("X-Fragment").Length > 0) { return false; }
-        return !ctx.Header("Accept").Contains("application/json");
+        HttpRequest req = ctx.Request();
+        if (req != null && req.rawHeaders.Length > 0) {
+            if (req.HasHeader("HX-Request")) { return false; }
+            if (req.HasHeader("X-Requested-With")) { return false; }
+            if (req.HasHeader("X-Fragment")) { return false; }
+        }
+        string accept = req != null ? req.GetHeader("Accept") : ctx.Header("Accept");
+        return !accept.Contains("application/json");
     }
 
     public async bool Allow(string uid, string action) {
@@ -635,6 +741,15 @@ public partial class WebApp {
     private bool TryAuthUserSync(HttpContext ctx, out string uid) {
         AuthFn? authFn = this.authResolver;
         ISessionStorage? sess = this.sessionStorage;
+        if (authFn == null && sess == null) {
+            uid = "";
+            return true;
+        }
+        HttpRequest req = ctx.Request();
+        if (req != null && req.authorization.Length == 0 && req.cookie.Length == 0 && req.rawHeaders.Length == 0) {
+            uid = "";
+            return true;
+        }
         if (this.authHeader.Length > 0) {
             string auth = ctx.Header(this.authHeader);
             if (auth != null && auth.Length > 0
@@ -672,6 +787,13 @@ public partial class WebApp {
     private async string AuthUser(HttpContext ctx) {
         AuthFn? authFn = this.authResolver;
         ISessionStorage? sess = this.sessionStorage;
+        if (authFn == null && sess == null) {
+            return "";
+        }
+        HttpRequest req = ctx.Request();
+        if (req != null && req.authorization.Length == 0 && req.cookie.Length == 0 && req.rawHeaders.Length == 0) {
+            return "";
+        }
         if (this.authHeader.Length > 0) {
             string auth = ctx.Header(this.authHeader);
             if (auth != null && auth.Length > 0
@@ -699,5 +821,35 @@ public partial class WebApp {
             }
         }
         return "";
+    }
+}
+
+internal class PendingDispatch {
+    internal Task task;
+    internal Route route;
+    internal int rIdx;
+    internal LockLease? lockLease;
+    internal bool appConcEntered;
+    internal bool routeConcEntered;
+    internal int concShard;
+    internal long startUs;
+    internal bool keepAlive;
+    internal bool buildWire;
+    internal bool allowSplitBinary;
+
+    internal PendingDispatch(Task task, Route route, int rIdx, LockLease? lockLease,
+                             bool appConcEntered, bool routeConcEntered, int concShard,
+                             long startUs, bool keepAlive, bool buildWire, bool allowSplitBinary) {
+        this.task = task;
+        this.route = route;
+        this.rIdx = rIdx;
+        this.lockLease = lockLease;
+        this.appConcEntered = appConcEntered;
+        this.routeConcEntered = routeConcEntered;
+        this.concShard = concShard;
+        this.startUs = startUs;
+        this.keepAlive = keepAlive;
+        this.buildWire = buildWire;
+        this.allowSplitBinary = allowSplitBinary;
     }
 }

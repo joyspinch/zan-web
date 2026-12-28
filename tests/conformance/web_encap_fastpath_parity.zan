@@ -1,0 +1,170 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using Zan.Json;
+using Zan.Net;
+using Zan.Net.Http;
+using Zan.Web;
+
+class LegacyEnvelopeHelper {
+    public static string EncodeLegacy(string code, string msg, string data) {
+        ApiEnvelope o = new ApiEnvelope();
+        o.code = code;
+        o.msg = msg;
+        JsonValue? parsed = JsonValue.ParseLenient(data);
+        o.data = parsed != null ? parsed : JsonValue.NewStr(data);
+        return Json.Serialize<ApiEnvelope>(o);
+    }
+}
+
+class Program {
+    static void Check(bool ok, string label) {
+        if (!ok) {
+            Console.WriteLine("FAIL " + label);
+            Environment.Exit(1);
+        }
+    }
+
+    static void VerifyApiParity() {
+        string[] cases = new string[] {
+            "",
+            "null",
+            "{}",
+            "[]",
+            "true",
+            "false",
+            "0",
+            "-0",
+            "01",
+            "-42",
+            "9223372036854775807",
+            "99999999999999999999999",
+            "3.14159",
+            "1.0",
+            "1e5",
+            "plain text",
+            "\"quoted\\\"str\\n\\t\\\\end\"",
+            "{\"a\":\"x\\\"y\\nz\",\"b\":[1,-2,0,null,true,false,{},[]],\"zh\":\"你好\"}",
+            "{\"slash\":\"a\\/b\"}",
+            "{\"unicode\":\"\\u0041\\u4e2d\"}",
+            " { \"pretty\" : [ 1 , 2 ] } ",
+            "{\"trailing\":1,}",
+            "{\"unclosed\":[1,2}",
+            "{\"dup\":1,\"dup\":2}"
+        };
+        HttpRequest req = HttpRequest.Parse("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        for (int i = 0; i < cases.Length; i = i + 1) {
+            string sample = cases[i];
+            using (HttpContext ctx = new HttpContext(req, "127.0.0.1")) {
+                ctx.Api("0000", "ok\"m\n", sample);
+                string exp = LegacyEnvelopeHelper.EncodeLegacy("0000", "ok\"m\n", sample);
+                Program.Check(ctx.ResponseBody() == exp, "api-case-" + Convert.ToString(i));
+            }
+        }
+        Console.WriteLine("api_json_parity=ok");
+    }
+
+    static void VerifyHeaderAndQueryReuse() {
+        string raw1 = "GET /v1/items?page=2&tag=fast HTTP/1.1\r\n"
+            + "Host: bench.local\r\n"
+            + "Accept: application/json\r\n"
+            + "User-Agent: ZanClient/1.0\r\n"
+            + "Authorization: Bearer t_abc\r\n"
+            + "Cookie: sid=s_123\r\n"
+            + "X-Trace: tr_9\r\n\r\n";
+        HttpRequest req = new HttpRequest();
+        HttpRequest.ParseViewInto(raw1.AsView(), req);
+        Program.Check(req.accept == "application/json", "accept-field");
+        Program.Check(req.GetHeader("Accept") == "application/json", "accept-get");
+        Program.Check(req.GetHeaderView("accept").Equals("application/json"), "accept-view");
+        Program.Check(req.HeaderSpanEquals("ACCEPT", "application/json"), "accept-span");
+        Program.Check(req.GetHeader("X-Trace") == "tr_9", "extra-header");
+
+        string p1 = req.path;
+        string q1 = req.queryString;
+        string h1 = req.host;
+        string a1 = req.accept;
+        string u1 = req.userAgent;
+        string au1 = req.authorization;
+        string ck1 = req.cookie;
+        string rh1 = req.rawHeaders;
+
+        string raw2 = string.Format("{0}", raw1 + " ");
+        HttpRequest.ParseViewInto(raw2.AsView(0, raw1.Length), req);
+        Program.Check(object.ReferenceEquals(p1, req.path), "reuse-path");
+        Program.Check(object.ReferenceEquals(q1, req.queryString), "reuse-query");
+        Program.Check(object.ReferenceEquals(h1, req.host), "reuse-host");
+        Program.Check(object.ReferenceEquals(a1, req.accept), "reuse-accept");
+        Program.Check(object.ReferenceEquals(u1, req.userAgent), "reuse-ua");
+        Program.Check(object.ReferenceEquals(au1, req.authorization), "reuse-auth");
+        Program.Check(object.ReferenceEquals(ck1, req.cookie), "reuse-cookie");
+        Program.Check(object.ReferenceEquals(rh1, req.rawHeaders), "reuse-raw-headers");
+
+        string rawStd = "GET /ping HTTP/1.1\r\nHost: bench.local\r\nAccept: */*\r\nUser-Agent: wrk\r\n\r\n";
+        HttpRequest.ParseViewInto(rawStd.AsView(), req);
+        Program.Check(req.rawHeaders.Length == 0 && req.accept == "*/*", "std-headers-no-raw-alloc");
+        Console.WriteLine("keepalive_header_reuse=ok");
+    }
+
+    static void VerifyRouteLazyAndMatch() {
+        using (WebApp app = new WebApp("127.0.0.1", 0)) {
+            Route r = app.Get("/teams/{tid:int}/members/{mid}", (HttpContext c) => {
+                c.Text(c.Param("tid") + "-" + c.Param("mid"));
+            });
+            Program.Check(r.Pattern() == "/teams/{tid}/members/{mid}", "route-pattern");
+            List<string> segs = r.Segs();
+            List<string> pnames = r.ParamNames();
+            Program.Check(segs.Count == 4 && segs[0] == "teams" && segs[2] == "members", "lazy-segs");
+            Program.Check(pnames.Count == 4 && pnames[1] == "tid" && pnames[3] == "mid", "lazy-params");
+            using (HttpContext ctx = new HttpContext(HttpRequest.Parse("GET /teams/12/members/u8 HTTP/1.1\r\nHost: t\r\n\r\n"), "127.0.0.1")) {
+                Route? hit = app.Router().Match(ctx);
+                Program.Check(hit == r && ctx.Param("tid") == "12" && ctx.Param("mid") == "u8", "dyn-extract");
+            }
+        }
+        Console.WriteLine("route_lazy_match=ok");
+    }
+
+    static async Task VerifyZeroFrameAndPendingHandoff() {
+        using (WebApp app = new WebApp("127.0.0.1", 0)) {
+            int afterCount = 0;
+            app.Get("/sync", (HttpContext c) => {
+                c.Text("ok-sync");
+            });
+            app.Get("/fast-async", async (HttpContext c) => {
+                c.Text("ok-fast-async");
+            });
+            Route slowLocked = app.Get("/slow/{id}", async (HttpContext c) => {
+                string id = c.Param("id");
+                await Task.Delay(5);
+                c.Text("ok-slow-" + id);
+            }).MaxConcurrency(2).Lock("global");
+
+            HttpResponse r1 = await app.DispatchRequest(HttpRequest.Parse("GET /sync HTTP/1.1\r\nHost: t\r\n\r\n"));
+            Program.Check(r1.statusCode == 200 && r1.body == "ok-sync", "sync-handler");
+
+            HttpResponse r2 = await app.DispatchRequest(HttpRequest.Parse("GET /fast-async HTTP/1.1\r\nHost: t\r\n\r\n"));
+            Program.Check(r2.statusCode == 200 && r2.body == "ok-fast-async", "fast-async-handler");
+
+            app.After((HttpContext c, long us) => {
+                afterCount = afterCount + 1;
+            });
+            HttpResponse r3 = await app.DispatchRequest(HttpRequest.Parse("GET /slow/77 HTTP/1.1\r\nHost: t\r\n\r\n"));
+            Program.Check(r3.statusCode == 200 && r3.body == "ok-slow-77", "slow-locked-1");
+            Program.Check(slowLocked.ActiveInFlight() == 0, "slow-inflight-0");
+
+            HttpResponse r4 = await app.DispatchRequest(HttpRequest.Parse("GET /slow/88 HTTP/1.1\r\nHost: t\r\n\r\n"));
+            Program.Check(r4.statusCode == 200 && r4.body == "ok-slow-88", "slow-locked-2");
+            Program.Check(afterCount == 2, "after-hooks");
+        }
+        Console.WriteLine("dispatch_fast_handoff=ok");
+    }
+
+    static async void Main() {
+        Worker.BumpStatAndSent();
+        Program.Check(Worker.TotalRequests() >= 1L && Worker.TotalSent() >= 1L, "worker-stat-bump");
+        Program.VerifyApiParity();
+        Program.VerifyHeaderAndQueryReuse();
+        Program.VerifyRouteLazyAndMatch();
+        await Program.VerifyZeroFrameAndPendingHandoff();
+    }
+}

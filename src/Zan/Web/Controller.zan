@@ -173,9 +173,12 @@ public partial class Controller {
     }
 
     public bool WantsJson() {
-        if (this.ctx.Header("HX-Request").Length > 0) { return true; }
-        if (this.ctx.Header("X-Requested-With").Length > 0) { return true; }
-        string accept = this.ctx.Header("Accept");
+        Zan.Net.Http.HttpRequest req = this.ctx.Request();
+        if (req != null && req.rawHeaders.Length > 0) {
+            if (req.HasHeader("HX-Request")) { return true; }
+            if (req.HasHeader("X-Requested-With")) { return true; }
+        }
+        string accept = req != null ? req.GetHeader("Accept") : this.ctx.Header("Accept");
         return accept.Contains("application/json");
     }
 

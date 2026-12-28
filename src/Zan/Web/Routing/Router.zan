@@ -607,8 +607,10 @@ public class Router {
         return true;
     }
 
-    // 参数超过 4 个时的兜底提取。
+    // 提取已命中动态路由的路径参数（收齐 paramCount 个参数即提前退出扫描）。
     private static void ExtractRouteParams(Route r, string path, StrMap into) {
+        int rem = r.paramCount;
+        if (rem <= 0) { return; }
         int count = r.segCount;
         string[] pnames = r.paramNameArr;
         int n = path.Length;
@@ -621,6 +623,8 @@ public class Router {
             string pname = pnames[i];
             if (pname.Length > 0) {
                 into.Set(pname, path.Substring(start, pos - start));
+                rem = rem - 1;
+                if (rem == 0) { return; }
             }
         }
     }
@@ -692,7 +696,7 @@ public class Router {
                 }
             }
             string normPath = Router.NormalizeStaticPath(path);
-            if (normPath != path) {
+            if (!object.ReferenceEquals(normPath, path)) {
                 int nlen = normPath.Length;
                 if (nlen >= sidx.minStaticLen && nlen <= sidx.maxStaticLen) {
                     Route? hit = Router.LookupStatic(sidx, method, normPath);
@@ -710,7 +714,9 @@ public class Router {
         if (droot.minIdx < 2147483647) {
             Route? hit = Router.MatchDynTrie(droot, path, path.Length, 0, method, null, 2147483647);
             if (hit != null) {
-                Router.ExtractRouteParams(hit, path, ctx.EnsureRouteParams());
+                if (hit.paramCount > 0) {
+                    Router.ExtractRouteParams(hit, path, ctx.EnsureRouteParams());
+                }
                 return hit;
             }
         }
@@ -832,7 +838,7 @@ public class Router {
                 }
             }
             string normPath = Router.NormalizeStaticPath(path);
-            if (normPath != path) {
+            if (!object.ReferenceEquals(normPath, path)) {
                 int nlen = normPath.Length;
                 if (nlen >= sidx.minStaticLen && nlen <= sidx.maxStaticLen) {
                     if (Router.LookupStatic(sidx, "GET", normPath) != null

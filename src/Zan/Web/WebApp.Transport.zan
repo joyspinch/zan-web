@@ -119,7 +119,8 @@ public partial class WebApp {
             }
             bool gateAlreadyPassed;
             bool syncHandlerTried;
-            if (!this.TryDispatchSync(ctx, route, true, false, !admitted, out gateAlreadyPassed, out syncHandlerTried, false)) {
+            PendingDispatch? _unusedPending;
+            if (!this.TryDispatchSync(ctx, route, true, false, !admitted, out gateAlreadyPassed, out syncHandlerTried, false, false, false, out _unusedPending)) {
                 return false;
             }
             Worker.BumpStat();
@@ -148,7 +149,7 @@ public partial class WebApp {
             return true;
         } finally {
             if (ctx.UploadPath().Length > 0) { ctx.CleanupUpload(); }
-            if (ctx.responseSb != null || ctx.hasResponseBuf) { ctx.ReleaseResponseBuf(); }
+            if (ctx.responseSb != null || ctx.hasResponseBuf || ctx.hasSplitBinaryBody) { ctx.ReleaseResponseBuf(); }
         }
     }
 
@@ -196,8 +197,13 @@ public partial class WebApp {
             Worker.BumpStat();
             bool gateAlreadyPassed;
             bool syncHandlerTried;
-            if (!this.TryDispatchSync(ctx, route, true, false, !admitted, out gateAlreadyPassed, out syncHandlerTried, false)) {
-                await this.Dispatch(ctx, route, true, gateAlreadyPassed, !admitted, syncHandlerTried, false);
+            PendingDispatch? pendingH2;
+            if (!this.TryDispatchSync(ctx, route, true, false, !admitted, out gateAlreadyPassed, out syncHandlerTried, false, trace == null, false, out pendingH2)) {
+                if (pendingH2 != null) {
+                    await this.FinishPendingDispatch(ctx, pendingH2);
+                } else {
+                    await this.Dispatch(ctx, route, true, gateAlreadyPassed, !admitted, syncHandlerTried, false);
+                }
             }
             int responseStage = trace != null ? trace.Begin("http2_response") : -1;
             HttpResponse resp = new HttpResponse();
@@ -370,7 +376,64 @@ public partial class WebApp {
                 keepAlive = request.keepAlive;
                 string outcome = "aborted";
                 try {
-                    Route? route = this.MatchRequest(curCtx);
+                    Route? route = null;
+                    bool matchedOnce = false;
+                    if (trace == null && !request.chunked && request.contentLength <= 0 && this.IsPlainFastApp(request)) {
+                        route = this.router.Match(curCtx);
+                        matchedOnce = true;
+                        if (route != null && route.isPlainFast) {
+                            framer.wireBytes = headerEnd;
+                            framer.Consume(headerEnd);
+                            Worker.BumpStat();
+                            PendingDispatch? fastPending;
+                            if (!this.TryServePlainFastSync(curCtx, route, keepAlive, out fastPending) && fastPending != null) {
+                                await this.FinishPendingDispatch(curCtx, fastPending);
+                            }
+                            if (curCtx.MetricsExcluded()) {
+                                outcome = "stream_handled";
+                                keepAlive = false;
+                            } else {
+                                StringView fastWire = curCtx.ResponseWireView();
+                                bool fastSendOk = true;
+                                if (fastWire.length > 0) {
+                                    int fastSent;
+                                    if (!writer.TrySendViewSync(fastWire, out fastSent, curCtx.hasSplitBinaryBody)) {
+                                        int fastRem = await writer.SendViewAsync(fastWire.Slice(fastSent, fastWire.length - fastSent));
+                                        fastSent = fastSent + fastRem;
+                                    }
+                                    if (fastSent != fastWire.length) {
+                                        outcome = "send_failed";
+                                        keepAlive = false;
+                                        fastSendOk = false;
+                                    }
+                                }
+                                if (fastSendOk && curCtx.hasSplitBinaryBody) {
+                                    StringView bodyWire = curCtx.SplitBinaryBodyView();
+                                    if (bodyWire.length > 0) {
+                                        int bSent;
+                                        if (!writer.TrySendViewSync(bodyWire, out bSent)) {
+                                            int bRem = await writer.SendViewAsync(bodyWire.Slice(bSent, bodyWire.length - bSent));
+                                            bSent = bSent + bRem;
+                                        }
+                                        if (bSent != bodyWire.length) {
+                                            outcome = "send_failed";
+                                            keepAlive = false;
+                                            fastSendOk = false;
+                                        }
+                                    }
+                                }
+                                if (fastSendOk) {
+                                    outcome = "sent";
+                                    Worker.BumpSent();
+                                }
+                            }
+                            continue;
+                        }
+                    }
+
+                    if (!matchedOnce) {
+                        route = this.MatchRequest(curCtx);
+                    }
                     bool admitted;
                     if (!this.TryPrepareRequestSync(curCtx, route, out admitted)) {
                         admitted = await this.PrepareRequest(curCtx, route);
@@ -380,7 +443,8 @@ public partial class WebApp {
                         curCtx.BuildResponseDirect(false);
                         bool _gateIgn;
                         bool _syncIgn;
-                        if (!this.TryDispatchSync(curCtx, route, false, false, true, out _gateIgn, out _syncIgn)) {
+                        PendingDispatch? _rejPend;
+                        if (!this.TryDispatchSync(curCtx, route, false, false, true, out _gateIgn, out _syncIgn, true, false, false, out _rejPend)) {
                             await this.Dispatch(curCtx, route, false, false, true, _syncIgn);
                         }
                         outcome = "rejected";
@@ -417,6 +481,7 @@ public partial class WebApp {
                                 if (!okBody) { outcome = "rejected"; }
                             }
                         } else if (!request.chunked && request.contentLength <= 0 && trace == null) {
+                            framer.wireBytes = headerEnd;
                             framer.Consume(headerEnd);
                         } else {
                             int bodyStage = trace != null ? trace.Begin("receive_body") : -1;
@@ -456,8 +521,13 @@ public partial class WebApp {
                             Worker.BumpStat();
                             bool gateAlreadyPassed;
                             bool syncHandlerTried;
-                            if (!this.TryDispatchSync(curCtx, route, keepAlive, gatePassed, false, out gateAlreadyPassed, out syncHandlerTried)) {
-                                await this.Dispatch(curCtx, route, keepAlive, gateAlreadyPassed, false, syncHandlerTried);
+                            PendingDispatch? pendingDisp;
+                            if (!this.TryDispatchSync(curCtx, route, keepAlive, gatePassed, false, out gateAlreadyPassed, out syncHandlerTried, true, trace == null, true, out pendingDisp)) {
+                                if (pendingDisp != null) {
+                                    await this.FinishPendingDispatch(curCtx, pendingDisp);
+                                } else {
+                                    await this.Dispatch(curCtx, route, keepAlive, gateAlreadyPassed, false, syncHandlerTried, true, true);
+                                }
                             }
                             if (curCtx.MetricsExcluded()) {
                                 outcome = "stream_handled";
@@ -468,13 +538,13 @@ public partial class WebApp {
                                 if (wire.length > 0) {
                                     int sent;
                                     if (trace == null) {
-                                        if (!writer.TrySendViewSync(wire, out sent)) {
+                                        if (!writer.TrySendViewSync(wire, out sent, curCtx.hasSplitBinaryBody)) {
                                             int rem = await writer.SendViewAsync(wire.Slice(sent, wire.length - sent));
                                             sent = sent + rem;
                                         }
                                     } else {
                                         int sendStage = trace.Begin("send");
-                                        if (writer.TrySendViewSync(wire, out sent)) {
+                                        if (writer.TrySendViewSync(wire, out sent, curCtx.hasSplitBinaryBody)) {
                                             if (sent != wire.length) { trace.Fail(sendStage, "short_send"); }
                                             trace.End(sendStage);
                                         } else {
@@ -485,6 +555,31 @@ public partial class WebApp {
                                         outcome = "send_failed";
                                         keepAlive = false;
                                         sendOk = false;
+                                    }
+                                }
+                                if (sendOk && curCtx.hasSplitBinaryBody) {
+                                    StringView bodyWire = curCtx.SplitBinaryBodyView();
+                                    if (bodyWire.length > 0) {
+                                        int bSent;
+                                        if (trace == null) {
+                                            if (!writer.TrySendViewSync(bodyWire, out bSent)) {
+                                                int bRem = await writer.SendViewAsync(bodyWire.Slice(bSent, bodyWire.length - bSent));
+                                                bSent = bSent + bRem;
+                                            }
+                                        } else {
+                                            int sendBodyStage = trace.Begin("send_body");
+                                            if (writer.TrySendViewSync(bodyWire, out bSent)) {
+                                                if (bSent != bodyWire.length) { trace.Fail(sendBodyStage, "short_send"); }
+                                                trace.End(sendBodyStage);
+                                            } else {
+                                                bSent = await this.SendWireProfiled(writer, curCtx, bodyWire, bSent, sendBodyStage);
+                                            }
+                                        }
+                                        if (bSent != bodyWire.length) {
+                                            outcome = "send_failed";
+                                            keepAlive = false;
+                                            sendOk = false;
+                                        }
                                     }
                                 }
                                 if (sendOk) {
@@ -502,7 +597,7 @@ public partial class WebApp {
                     int cleanupStage = trace != null ? trace.Begin("cleanup") : -1;
                     try {
                         if (curCtx.UploadPath().Length > 0) { curCtx.CleanupUpload(); }
-                        if (curCtx.responseSb != null || curCtx.hasResponseBuf) { curCtx.ReleaseResponseBuf(); }
+                        if (curCtx.responseSb != null || curCtx.hasResponseBuf || curCtx.hasSplitBinaryBody) { curCtx.ReleaseResponseBuf(); }
                     } catch (Exception failure) {
                         outcome = "cleanup_exception";
                         if (trace != null) { trace.Fail(cleanupStage, WebApp.RequestFailureCode(failure)); }

@@ -16,6 +16,7 @@ public class Hooks {
     public void Before(HookFn fn) { this.before.Add(fn); }
     // 注册 after 钩子。
     public void After(AfterFn fn) { this.after.Add(fn); }
+    internal bool HasBeforeHooks() { return this.before.Count > 0; }
     internal bool HasAfterHooks() { return this.after.Count > 0; }
 
     public void Clear() {
