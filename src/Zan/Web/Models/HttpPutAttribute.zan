@@ -1,0 +1,4 @@
+
+namespace Zan.Web;
+
+public class HttpPutAttribute : Attribute { }

@@ -3,7 +3,6 @@ using System.Threading;
 using Zan.Net.Sockets;
 using Zan.Net.Tls;
 using Zan.Net.WebSocket;
-using System.Text;
 
 namespace Zan.Web;
 

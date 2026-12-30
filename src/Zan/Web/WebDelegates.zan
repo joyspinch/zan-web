@@ -1,24 +1,10 @@
-using System.Collections.Generic;
-using System.Diagnostics;
 using System;
-using Zan.Json;
 using Zan.Net.Http;
 
 namespace Zan.Web;
 
 // Zan.Web 公共与内部回调委托表（合并自 28 个散落的微委托文件，满足 *Delegates 规范）。
 public delegate void AfterFn(HttpContext ctx, long elapsedUs);
-public async delegate string AuthFn(string token);
-public delegate bool HookFn(HttpContext ctx);
-public async delegate void HttpHandler(HttpContext ctx);
-public async delegate LlmsTxt LlmsSource();
-public async delegate bool PermissionFn(string uid, string action);
-public delegate void RequestDiagnosticsHandler(RequestTrace trace);
-public async delegate RobotsTxt RobotsSource();
-public async delegate bool ScopedPermissionFn(string uid, string action, object? scope);
-public delegate void SyncHttpAction(HttpContext ctx);
-public delegate bool SyncPermissionFn(string uid, string action, out bool allowed);
-public delegate bool SyncHttpHandler(HttpContext ctx);
 internal delegate void WebActionFn();
 internal delegate void WebAppActionFn(WebApp app);
 internal delegate void WebAttachContextFn(HttpContext ctx);
@@ -36,7 +22,6 @@ internal async delegate void WebTlsAcceptFn(WebApp app, nint clientSock);
 internal delegate void WebTlsSpawnFn(WebApp app, nint clientSock);
 internal async delegate bool WebUploadStreamFn(WebApp app, HttpFramer framer, Http1Writer writer,
     HttpRequest request, HttpContext ctx, RequestTrace? trace, HttpDeadlineToken? watch);
-public delegate void WsBackplanePublishHandler(string action, string target, string payload);
 
 /* GEO 内容源委托：应用层接管内容，协议层只负责协议形状。
    协议层不关心内容从哪来——数据库、配置还是静态对象，都由应用层在每次
@@ -47,4 +32,3 @@ public delegate void WsBackplanePublishHandler(string action, string target, str
    委托由 WebApp.Use*Source 挂载，与静态对象入口（UseLlmsTxt/UseRobotsTxt/
    UseSitemap）共用同一挂载点——同一路径只挂一次，内容源优先。 */
 
-public async delegate Sitemap SitemapSource();

@@ -1,0 +1,4 @@
+
+namespace Zan.Web;
+
+public async delegate void HttpHandler(HttpContext ctx);

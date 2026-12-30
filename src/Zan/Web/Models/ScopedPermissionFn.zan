@@ -1,0 +1,4 @@
+
+namespace Zan.Web;
+
+public async delegate bool ScopedPermissionFn(string uid, string action, object? scope);

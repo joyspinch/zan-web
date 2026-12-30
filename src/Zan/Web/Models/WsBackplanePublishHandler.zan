@@ -1,0 +1,4 @@
+
+namespace Zan.Web;
+
+public delegate void WsBackplanePublishHandler(string action, string target, string payload);

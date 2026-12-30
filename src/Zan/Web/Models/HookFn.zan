@@ -1,0 +1,4 @@
+
+namespace Zan.Web;
+
+public delegate bool HookFn(HttpContext ctx);

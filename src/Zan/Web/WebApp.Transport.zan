@@ -1,6 +1,3 @@
-using System.Diagnostics;
-using System.IO;
-using System.Text;
 using System;
 using Zan.Net.Http.Http2;
 using Zan.Net.Http;
@@ -594,27 +591,31 @@ public partial class WebApp {
                     if (trace != null) { trace.FailOpen(WebApp.RequestFailureCode(failure)); }
                     throw;
                 } finally {
-                    int cleanupStage = trace != null ? trace.Begin("cleanup") : -1;
-                    try {
-                        if (curCtx.UploadPath().Length > 0) { curCtx.CleanupUpload(); }
-                        if (curCtx.responseSb != null || curCtx.hasResponseBuf || curCtx.hasSplitBinaryBody) { curCtx.ReleaseResponseBuf(); }
-                    } catch (Exception failure) {
-                        outcome = "cleanup_exception";
-                        if (trace != null) { trace.Fail(cleanupStage, WebApp.RequestFailureCode(failure)); }
-                        throw;
-                    } finally {
-                        if (trace != null) {
-                            trace.End(cleanupStage);
-                            int status = (outcome != "pipeline_exception" || curCtx.Ended()) ? curCtx.GetStatus() : 0;
-                            trace.SetOutcome(status, outcome);
-                            if (resources) { trace.EndResources(); }
-                            trace.FinishPending();
-                        }
-                    }
+                    this.CleanupAndFinishTrace(curCtx, trace, resources, ref outcome);
                 }
             }
         } finally {
             if (ctx != null) { ctx.Dispose(); }
+        }
+    }
+
+    private void CleanupAndFinishTrace(HttpContext curCtx, RequestTrace? trace, bool resources, ref string outcome) {
+        int cleanupStage = trace != null ? trace.Begin("cleanup") : -1;
+        try {
+            if (curCtx.UploadPath().Length > 0) { curCtx.CleanupUpload(); }
+            if (curCtx.responseSb != null || curCtx.hasResponseBuf || curCtx.hasSplitBinaryBody) { curCtx.ReleaseResponseBuf(); }
+        } catch (Exception failure) {
+            outcome = "cleanup_exception";
+            if (trace != null) { trace.Fail(cleanupStage, WebApp.RequestFailureCode(failure)); }
+            throw;
+        } finally {
+            if (trace != null) {
+                trace.End(cleanupStage);
+                int status = (outcome != "pipeline_exception" || curCtx.Ended()) ? curCtx.GetStatus() : 0;
+                trace.SetOutcome(status, outcome);
+                if (resources) { trace.EndResources(); }
+                trace.FinishPending();
+            }
         }
     }
 

@@ -1,5 +1,4 @@
 using System;
-using Zan.Net.External;
 using Zan.Net.Http;
 
 namespace Zan.Web;

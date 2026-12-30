@@ -1,0 +1,14 @@
+
+namespace Zan.Web;
+
+public enum ContentTypes {
+    TextPlain,
+    TextHtml,
+    TextXml,
+    ApplicationJson,
+    ApplicationXml,
+    ApplicationPdf,
+    ApplicationZip,
+    ApplicationGzip,
+    ApplicationOctetStream
+}

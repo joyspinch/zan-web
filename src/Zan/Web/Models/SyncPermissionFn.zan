@@ -1,0 +1,4 @@
+
+namespace Zan.Web;
+
+public delegate bool SyncPermissionFn(string uid, string action, out bool allowed);

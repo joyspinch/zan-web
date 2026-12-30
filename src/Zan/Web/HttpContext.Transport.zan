@@ -2,7 +2,6 @@ using Zan.Net.Http;
 using Zan.Net.Sockets;
 using Zan.Net.Tls;
 using System;
-using System.Text;
 
 namespace Zan.Web;
 

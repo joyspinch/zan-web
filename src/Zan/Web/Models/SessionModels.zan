@@ -1,4 +1,3 @@
-using System;
 
 namespace Zan.Web;
 
@@ -17,24 +16,6 @@ public interface ISessionStorage {
     void Clear();
 }
 
-public class LockLease {
-    private string key;
-    private long owner;
-
-    public LockLease(string key, long owner) {
-        this.key = key;
-        this.owner = owner;
-    }
-
-    public string Key() { return this.key; }
-    public long Owner() { return this.owner; }
-}
-
-// WebSocket 集群分布式跨节点背板接口（用于横向扩展时跨节点推送）
-public interface IWsBackplane {
-    // 发布集群级通信动作（action 可取: "broadcast", "user", "group"）
-    void Publish(string action, string target, string payload);
-}
 
 // 基于委托的轻量级背板适配器
 internal class ActionWsBackplane : IWsBackplane {
