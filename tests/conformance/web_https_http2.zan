@@ -211,7 +211,7 @@ class Program {
             HttpResponse h2Dyn = await h2.SendAsync("GET", "/hello", null, cookie, "");
             Check(h2Dyn != null && h2Dyn.statusCode == 200
                 && Program.authCalls == 1, "routed request resolves auth");
-            h2.Dispose();
+            await h2.CloseAsync();
         }
 
         Program.listening = false;
