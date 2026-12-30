@@ -66,8 +66,9 @@ public class WsHub {
 
     // 登记用户连接
     public void Register(string uid, WsSession session) {
-        if (session == null) { return; }
+        if (session == null || !session.Open()) { return; }
         lock (this) {
+            if (!session.Open()) { return; }
             if (!this.sessionIndex.ContainsKey(session)) {
                 this.sessionIndex[session] = this.allSessions.Count;
                 this.allSessions.Add(session);
@@ -89,13 +90,15 @@ public class WsHub {
                     uBucket.Add(session);
                 }
             }
+            session.AttachHub(this);
         }
     }
 
     // 加入分组/频道
     public void JoinGroup(string group, WsSession session) {
-        if (session == null || group == null || group.Length == 0) { return; }
+        if (session == null || !session.Open() || group == null || group.Length == 0) { return; }
         lock (this) {
+            if (!session.Open()) { return; }
             WsSessionBucket gBucket;
             if (!this.groupMap.TryGetValue(group, out gBucket)) {
                 gBucket = new WsSessionBucket();
@@ -109,6 +112,7 @@ public class WsHub {
             if (gNames.Add(group)) {
                 gBucket.Add(session);
             }
+            session.AttachHub(this);
         }
     }
 
@@ -168,6 +172,7 @@ public class WsHub {
                 }
                 this.sessionGroups.Remove(session);
             }
+            session.DetachHub(this);
         }
     }
 
@@ -295,6 +300,9 @@ public class WsHub {
 
     public void Clear() {
         lock (this) {
+            for (int i = 0; i < this.allSessions.Count; i = i + 1) {
+                this.allSessions[i].DetachHub(this);
+            }
             this.allSessions.Clear();
             this.allSnapshot = null;
             Atomic.Store(ref this.onlineCount, 0L, MemoryOrder.Release);

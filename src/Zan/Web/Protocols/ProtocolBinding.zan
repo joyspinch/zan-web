@@ -19,7 +19,7 @@ public class ProtocolBinding {
     public DatagramHandler? onPacket;
     public ConnectionHandler? onConnect;
     public ConnectionCloseHandler? onClose;
-    private Worker? attachedWorker;
+    private weak Worker? attachedWorker;
 
     public ProtocolBinding(string transport, string host, int port, int workerCount, int maxBufferBytes) {
         this.transport = transport;
@@ -98,20 +98,29 @@ public class ProtocolBinding {
 
     // 在原始已接受 socket 上运行分帧连接循环（挂入 Worker.onRawConnection）。
     public async void ServeSock(nint clientSock) {
+        Worker? owner = this.attachedWorker;
+        bool reserved = false;
+        if (owner != null) {
+            if (!owner.TryReserveConn()) {
+                Socket.Close(clientSock);
+                return;
+            }
+            reserved = true;
+        }
         TcpClient client = TcpClient.FromSocket(clientSock);
         IProtocol? proto = this.protocol;
         string protoName = proto != null ? proto.Name() : this.transport;
-        Worker? owner = this.attachedWorker;
         Connection conn = owner != null
             ? owner.NewConnection(clientSock)
             : new Connection((int)clientSock, clientSock, protoName);
-        if (owner != null) { owner.AddConn(); }
         string buf = "";
         List<string> frames = new List<string>();
         try {
             ConnectionHandler? onConn = this.onConnect;
             if (onConn != null) {
-                await onConn(conn);
+                try { await onConn(conn); }
+                catch (Exception e) { if (owner != null) { owner.NoteCallbackFailure("onConnect", e); } return; }
+                catch { if (owner != null) { owner.NoteCallbackFailure("onConnect"); } return; }
             }
             while (!conn.IsClosed()) {
                 string chunk = await client.RecvReuseAsync();
@@ -128,8 +137,17 @@ public class ProtocolBinding {
                     string reply = "";
                     MessageHandler? onMsg = this.onMessage;
                     if (onMsg != null) {
-                        reply = await onMsg(conn, payload);
-                        if (reply == null) { reply = ""; }
+                        // 单条业务回调失败仅隔离当前帧，不中断同一连接上的后续消息。
+                        try {
+                            reply = await onMsg(conn, payload);
+                            if (reply == null) { reply = ""; }
+                        } catch (Exception e) {
+                            if (owner != null) { owner.NoteCallbackFailure("onMessage", e); }
+                            reply = "";
+                        } catch {
+                            if (owner != null) { owner.NoteCallbackFailure("onMessage"); }
+                            reply = "";
+                        }
                     } else {
                         reply = payload;
                     }
@@ -144,11 +162,12 @@ public class ProtocolBinding {
         } finally {
             client.Close();
             conn.Close();
-            if (owner != null) { owner.DropConn(); }
+            if (reserved && owner != null) { owner.DropConn(); }
             ConnectionCloseHandler? onCls = this.onClose;
             if (onCls != null) {
                 try { await onCls(conn); }
-                catch { /* best-effort close callback */ }
+                catch (Exception e) { if (owner != null) { owner.NoteCallbackFailure("onClose", e); } }
+                catch { if (owner != null) { owner.NoteCallbackFailure("onClose"); } }
             }
         }
     }
