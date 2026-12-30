@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Text;
 using System.Threading;
 using Zan.Net;
 using Zan.Net.Sockets;
@@ -6,6 +8,7 @@ using Zan.Web.Protocols;
 
 class Program {
     static int failures = 0;
+    static int afterByeHits = 0;
 
     static void Check(bool cond, string name) {
         if (cond) {
@@ -16,10 +19,26 @@ class Program {
         }
     }
 
+    static string RepeatChar(string ch, int count) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < count; i = i + 1) {
+            sb.Append(ch);
+        }
+        return sb.ToString();
+    }
+
     static async string HandleLine(Connection conn, string msg) {
         if (msg == "boom") {
             await Task.Delay(1);
             throw new Exception("simulated business failure");
+        }
+        if (msg == "bye") {
+            conn.Close();
+            return "should-not-send";
+        }
+        if (msg == "after_bye") {
+            afterByeHits = afterByeHits + 1;
+            return "echo:after_bye";
         }
         return "echo:" + msg;
     }
@@ -28,7 +47,7 @@ class Program {
         string buf = "";
         int waited = 0;
         while (waited < timeoutMs) {
-            string part = await c.RecvAsync(1024, 50);
+            string part = await c.RecvAsync(8192, 50);
             if (part.Length == 0) {
                 if (buf.Length > 0) { return buf; }
                 return "";
@@ -40,26 +59,58 @@ class Program {
         return buf;
     }
 
+    static async string RecvTwoLines(TcpClient c, int timeoutMs) {
+        string buf = "";
+        int waited = 0;
+        while (waited < timeoutMs) {
+            string part = await c.RecvAsync(8192, 50);
+            if (part.Length == 0) { return buf; }
+            buf = buf + part;
+            int first = buf.IndexOf("\n");
+            if (first >= 0 && first + 1 < buf.Length && buf.Substring(first + 1, buf.Length - first - 1).IndexOf("\n") >= 0) {
+                return buf;
+            }
+            waited = waited + 50;
+        }
+        return buf;
+    }
+
     static async int Run() {
         Socket.Initialize();
 
         // 1. 重复 Mount + Stop 零循环引用（不建连接也要零泄漏）
         for (int i = 0; i < 2; i = i + 1) {
             ProtocolBinding b0 = new ProtocolBinding("tcp", "127.0.0.1", 0, 1, 4096);
-            b0.protocol = new LineProtocol(1024);
+            b0.protocol = new LineProtocol(4096);
             b0.onMessage = HandleLine;
             Worker w0 = b0.Mount();
             w0.Stop();
         }
         Check(true, "mount and stop cycle-free");
 
-        // 2. 连接上限 SetMaxConnections(1) + 单帧业务异常隔离
+        // 2. 粘包边界回归：maxBufferBytes=4096，两条 2049B 行合并为 4098B 必须全部成功；单条 4097B 行必须拒绝
+        ProtocolBinding bSticky = new ProtocolBinding("tcp", "127.0.0.1", 0, 1, 4096);
+        bSticky.protocol = new LineProtocol(65536);
+        string body2048 = Program.RepeatChar("a", 2048);
+        string twoLines = body2048 + "\n" + body2048 + "\n";
+        List<string> outFrames = new List<string>();
+        string rem = "";
+        bool okSticky = bSticky.DrainFrames(twoLines, outFrames, out rem);
+        Check(okSticky && outFrames.Count == 2 && outFrames[0].Length == 2048 && outFrames[1].Length == 2048 && rem.Length == 0,
+            "coalesced two 2049B lines succeed under 4096B limit");
+
+        string tooLongLine = Program.RepeatChar("b", 4096) + "\n";
+        outFrames.Clear();
+        bool okTooLong = bSticky.DrainFrames(tooLongLine, outFrames, out rem);
+        Check(!okTooLong, "single 4097B line rejected under 4096B limit");
+
+        // 3. 连接上限 SetMaxConnections(1) + 单帧业务异常隔离 + 实连粘包 + Close 后不执行后续帧
         TcpListener listener = new TcpListener("127.0.0.1", 0);
         listener.Start();
         int port = listener.GetPort();
 
         ProtocolBinding bind = new ProtocolBinding("tcp", "127.0.0.1", port, 1, 4096);
-        bind.protocol = new LineProtocol(1024);
+        bind.protocol = new LineProtocol(4096);
         bind.onMessage = HandleLine;
         Worker worker = bind.Mount();
         worker.SetMaxConnections(1);
@@ -75,6 +126,12 @@ class Program {
         int _w1 = await c1.SendAsync("ping\n");
         string r1 = await Program.RecvLine(c1, 1000);
         Check(r1 == "echo:ping\n", "first connection echo");
+
+        // 实连粘包：一次发送两条 2049B 行（总 4098B > 4096B），两条都必须正常回包
+        int _ws = await c1.SendAsync(twoLines);
+        string rs = await Program.RecvTwoLines(c1, 1500);
+        string expectedSticky = "echo:" + body2048 + "\necho:" + body2048 + "\n";
+        Check(rs == expectedSticky, "live socket coalesced 4098B lines both echoed");
 
         // 连接 2：超过上限 1，必须被拒绝，在线数保持 1
         TcpClient c2 = (await TcpClient.ConnectAsync("127.0.0.1", port))!;
@@ -95,13 +152,18 @@ class Program {
         Check(r3 == "echo:ok\n", "next frame succeeds after callback exception");
         Check(worker.CallbackFailureCount() == failBefore + 1, "callback failure counted");
 
-        // 关闭连接 1 后，连接数归零且新连接可正常接入
-        c1.Close();
+        // 连接 1 上同包发送 bye + after_bye：bye 调用 conn.Close() 后，after_bye 绝不能进入 onMessage
+        afterByeHits = 0;
+        int _wb = await c1.SendAsync("bye\nafter_bye\n");
+        string rb = await c1.RecvAsync(256, 300);
         for (int wait = 0; wait < 30 && worker.GetConnectionCount() > 0; wait = wait + 1) {
             await Task.Delay(10);
         }
-        Check(worker.GetConnectionCount() == 0, "connection count drops to 0 after close");
+        Check(afterByeHits == 0 && rb.Length == 0 && worker.GetConnectionCount() == 0,
+            "close stops subsequent coalesced frame");
+        c1.Close();
 
+        // 新连接可正常接入
         TcpClient c3 = (await TcpClient.ConnectAsync("127.0.0.1", port))!;
         nint s3 = await listener.AcceptAsync();
         Socket.SetNonBlocking(s3);

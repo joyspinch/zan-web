@@ -1,10 +1,13 @@
 ok mount and stop cycle-free
+ok coalesced two 2049B lines succeed under 4096B limit
+ok single 4097B line rejected under 4096B limit
 ok first connection admitted
 ok first connection echo
+ok live socket coalesced 4098B lines both echoed
 ok second connection rejected at max=1
 ok rejected connection receives EOF
 ok next frame succeeds after callback exception
 ok callback failure counted
-ok connection count drops to 0 after close
+ok close stops subsequent coalesced frame
 ok new connection admitted after slot freed
 failures=0

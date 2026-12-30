@@ -63,6 +63,8 @@ public class ProtocolBinding {
     }
 
     // 纯内存分帧处理（供单测与流式连接复用）：从 buffer 中切出所有完整帧并解码。
+    // 先按协议切分完整帧，再对单帧长度和未收齐的残余缓冲执行 maxBufferBytes 上限校验，
+    // 确保多条合法帧粘包合并到达时不会被整包长度误拒。
     // 返回 false 表示协议非法或缓冲区超限，调用方应关闭连接。
     public bool DrainFrames(string buffer, List<string> payloads, out string remainder) {
         remainder = "";
@@ -73,17 +75,21 @@ public class ProtocolBinding {
         }
         string cur = buffer != null ? buffer : "";
         while (cur.Length > 0) {
-            if (cur.Length > this.maxBufferBytes) {
-                remainder = "";
-                return false;
-            }
             int frameLen = proto.Input(cur);
             if (frameLen < 0) {
                 remainder = "";
                 return false;
             }
             if (frameLen == 0) {
+                if (cur.Length > this.maxBufferBytes) {
+                    remainder = "";
+                    return false;
+                }
                 break;
+            }
+            if (frameLen > this.maxBufferBytes) {
+                remainder = "";
+                return false;
             }
             if (frameLen > cur.Length) {
                 break;
@@ -132,6 +138,7 @@ public class ProtocolBinding {
                 buf = rem;
                 if (!ok) { break; }
                 for (int i = 0; i < frames.Count; i = i + 1) {
+                    if (conn.IsClosed()) { break; }
                     Worker.BumpStat();
                     string payload = frames[i];
                     string reply = "";
@@ -151,12 +158,13 @@ public class ProtocolBinding {
                     } else {
                         reply = payload;
                     }
-                    if (reply.Length > 0) {
+                    if (reply.Length > 0 && !conn.IsClosed()) {
                         IProtocol? encProto = this.protocol;
                         string wire = encProto != null ? encProto.Encode(reply) : reply;
                         int _sent = await client.SendAsync(wire);
                         Worker.BumpSent();
                     }
+                    if (conn.IsClosed()) { break; }
                 }
             }
         } finally {
