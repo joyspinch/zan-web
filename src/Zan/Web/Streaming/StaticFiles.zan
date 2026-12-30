@@ -77,8 +77,11 @@ public class StaticFiles {
                 m.Add(key, contentType);
             }
             Dict<string, string> snap = new Dict<string, string>();
-            foreach (string k in m.Keys) {
-                snap.Add(k, m[k]);
+            foreach (string k in m) {
+                string v = "";
+                if (m.TryGetValue(k, out v)) {
+                    snap.Add(k, v);
+                }
             }
             StaticFiles.mimeSnapshot = snap;
             StaticFiles.customMimeRegistered = true;
