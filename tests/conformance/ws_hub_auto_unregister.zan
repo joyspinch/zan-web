@@ -1,0 +1,197 @@
+using System;
+using System.Threading;
+using Zan.Net.Sockets;
+using Zan.Net.WebSocket;
+using Zan.Web;
+
+class Program {
+    static int failures = 0;
+    static WsHub? customHub = null;
+
+    static void Check(bool cond, string name) {
+        if (cond) {
+            Console.WriteLine("ok " + name);
+        } else {
+            Console.WriteLine("FAIL " + name);
+            failures = failures + 1;
+        }
+    }
+
+    static async void WsDefaultUser(HttpContext ctx) {
+        string uid = ctx.Query("uid");
+        string grp = ctx.Query("grp");
+        WsSession? ws = await WebWs.Upgrade(ctx, uid);
+        if (ws == null) { return; }
+        if (grp.Length > 0) {
+            WsHub.Default().JoinGroup(grp, ws);
+        }
+        try {
+            while (ws.Open()) {
+                string? msg = await ws.Recv();
+                if (msg == null) { break; }
+                if (msg == "close") {
+                    await ws.Close(1000);
+                    break;
+                }
+            }
+        } finally {
+            ws.Dispose();
+        }
+    }
+
+    static async void WsCustomHub(HttpContext ctx) {
+        WsSession? ws = await WebWs.Upgrade(ctx);
+        if (ws == null) { return; }
+        WsHub? h = Program.customHub;
+        if (h != null) { h.Register("custom-u", ws); }
+        try {
+            while (ws.Open()) {
+                string? msg = await ws.Recv();
+                if (msg == null) { break; }
+            }
+        } finally {
+            ws.Dispose();
+        }
+    }
+
+    static TcpListener? listener = null;
+    static bool listening = true;
+
+    static async void AcceptLoop(WebApp app, int port) {
+        TcpListener l = new TcpListener("127.0.0.1", port);
+        l.Start();
+        Program.listener = l;
+        while (Program.listening) {
+            nint sock = await l.AcceptAsync();
+            if (sock >= 0) { Task.Spawn(app.HandleConnection(sock)); }
+        }
+    }
+
+    static string MaskedFrame(int opcode, string payload) {
+        int len = payload.Length;
+        byte[] f = new byte[2 + 4 + len + 1];
+        f[0] = (byte)(128 | opcode);
+        f[1] = (byte)(128 | len);
+        f[2] = 1; f[3] = 2; f[4] = 3; f[5] = 4;
+        for (int i = 0; i < len; i = i + 1) {
+            f[6 + i] = (byte)((payload[i] & 255) ^ (byte)(i % 4 + 1));
+        }
+        return f.ToStr(0, 6 + len);
+    }
+
+    static int FindHeadEnd(string s) {
+        int n = s.Length - 3;
+        for (int i = 0; i < n; i = i + 1) {
+            if ((s[i] & 255) == 13 && (s[i + 1] & 255) == 10
+                && (s[i + 2] & 255) == 13 && (s[i + 3] & 255) == 10) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    static async nint ConnectWs(int port, string path) {
+        TcpClient? c = await TcpClient.ConnectAsync("127.0.0.1", port);
+        if (c == null) { return -1; }
+        nint s = c.Sock();
+        Socket.SetNonBlocking(s);
+        string req = "GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\n"
+            + "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+            + "Sec-WebSocket-Version: 13\r\n\r\n";
+        int _w = Socket.SendString(s, req);
+        string buf = "";
+        while (Program.FindHeadEnd(buf) < 0) {
+            await Socket.ReadReady(s);
+            string part = Socket.Receive(s, 4096);
+            if (part.Length == 0) { break; }
+            buf = buf + part;
+        }
+        return s;
+    }
+
+    static async string ReadFrame(nint s) {
+        string raw = "";
+        while (true) {
+            if (raw.Length >= 2) {
+                int l0 = raw[1] & 127;
+                if (l0 < 126 && raw.Length >= 2 + l0) {
+                    return raw.Substring(2, l0);
+                }
+            }
+            await Socket.ReadReady(s);
+            string part = Socket.Receive(s, 4096);
+            if (part.Length == 0) { return raw; }
+            raw = raw + part;
+        }
+    }
+
+    static async bool WaitCount(WsHub hub, int expected) {
+        for (int i = 0; i < 40; i = i + 1) {
+            if (hub.OnlineCount() == expected) { return true; }
+            await Task.Delay(10);
+        }
+        return hub.OnlineCount() == expected;
+    }
+
+    static async int Run() {
+        Socket.Initialize();
+        WsHub.Default().Clear();
+        Program.customHub = new WsHub();
+
+        TcpListener probe = new TcpListener("127.0.0.1", 0);
+        probe.Start();
+        int port = probe.GetPort();
+        probe.Stop();
+
+        WebApp app = new WebApp("127.0.0.1", port);
+        Route _r1 = app.Get("/ws", WsDefaultUser);
+        Route _r2 = app.Get("/ws-custom", WsCustomHub);
+        Task.Spawn(AcceptLoop(app, port));
+        await Task.Delay(80);
+
+        // 1. 同一用户两个会话加入同一分组：关闭会话 1 后自动注销，会话 2 仍能收到用户/分组推送
+        nint s1 = await Program.ConnectWs(port, "/ws?uid=u1&grp=room1");
+        nint s2 = await Program.ConnectWs(port, "/ws?uid=u1&grp=room1");
+        Check(await Program.WaitCount(WsHub.Default(), 2), "two sessions registered");
+
+        // 主动 Close(1000) 关闭会话 1
+        int _c1 = Socket.SendString(s1, Program.MaskedFrame(1, "close"));
+        Check(await Program.WaitCount(WsHub.Default(), 1), "close auto-unregisters session 1");
+        Socket.Close(s1);
+
+        // 会话 2 仍可接收用户推送和分组推送
+        WsHub.Default().SendToUser("u1", "hi-u1");
+        string m1 = await Program.ReadFrame(s2);
+        Check(m1 == "hi-u1", "session 2 receives user push after session 1 closed");
+
+        WsHub.Default().SendToGroup("room1", "hi-room");
+        string m2 = await Program.ReadFrame(s2);
+        Check(m2 == "hi-room", "session 2 receives group push after session 1 closed");
+
+        // 对端直接断开（EOF）关闭会话 2：在线数自动归零
+        Socket.Close(s2);
+        Check(await Program.WaitCount(WsHub.Default(), 0), "peer EOF auto-unregisters session 2");
+
+        // 2. 非默认 Hub 实例也精准注销到对应 Hub，不污染 Default
+        nint s3 = await Program.ConnectWs(port, "/ws-custom");
+        Check(await Program.WaitCount(Program.customHub!, 1), "custom hub registered");
+        Check(WsHub.Default().OnlineCount() == 0, "default hub unaffected by custom hub");
+        Socket.Close(s3);
+        Check(await Program.WaitCount(Program.customHub!, 0), "custom hub auto-unregistered on EOF");
+
+        Program.listening = false;
+        TcpListener? lst = Program.listener;
+        if (lst != null) { lst.Stop(); }
+        Program.customHub!.Clear();
+        Program.customHub = null;
+        WsHub.Default().Clear();
+        for (int i = 0; i < 20; i = i + 1) { await Task.Delay(10); }
+        Console.WriteLine("failures=" + Convert.ToString(failures));
+        return failures == 0 ? 0 : 1;
+    }
+
+    static void Main() {
+        int r = await Run();
+        if (r != 0) { Environment.Exit(r); }
+    }
+}

@@ -1,0 +1,9 @@
+ok two sessions registered
+ok close auto-unregisters session 1
+ok session 2 receives user push after session 1 closed
+ok session 2 receives group push after session 1 closed
+ok peer EOF auto-unregisters session 2
+ok custom hub registered
+ok default hub unaffected by custom hub
+ok custom hub auto-unregistered on EOF
+failures=0

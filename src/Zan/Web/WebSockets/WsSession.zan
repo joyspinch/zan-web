@@ -22,7 +22,7 @@ public class WsSession : IDisposable {
     // 最近一次接收到的 WebSocket 帧操作码 (文本/二进制)。
     private int lastOpcode;
     // 已登记的 WsHub 归属引用：会话关闭/对端退出/异常/释放时对称幂等注销。
-    private WsHub? registeredHub;
+    private weak WsHub? registeredHub;
 
     public WsSession(TcpClient client, WsReader reader, WsWriter writer,
                      WsAssembler asm, HttpContext ctx) {

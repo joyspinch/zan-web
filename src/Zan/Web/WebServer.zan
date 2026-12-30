@@ -3,6 +3,10 @@ using System;
 namespace Zan.Web;
 
 public class WebServer {
+    public static async int Run(WebApp app) {
+        return await WebServer.Run(app, 1, false);
+    }
+
     public static async int Run(WebApp app, int count, bool daemon) {
         if (count <= 1) {
             if (daemon && ProcessHost.Daemonize()) {

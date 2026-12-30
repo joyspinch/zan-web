@@ -1,0 +1,128 @@
+using System;
+using System.Threading;
+using Zan.Net;
+using Zan.Net.Sockets;
+using Zan.Web.Protocols;
+
+class Program {
+    static int failures = 0;
+
+    static void Check(bool cond, string name) {
+        if (cond) {
+            Console.WriteLine("ok " + name);
+        } else {
+            Console.WriteLine("FAIL " + name);
+            failures = failures + 1;
+        }
+    }
+
+    static async string HandleLine(Connection conn, string msg) {
+        if (msg == "boom") {
+            await Task.Delay(1);
+            throw new Exception("simulated business failure");
+        }
+        return "echo:" + msg;
+    }
+
+    static async string RecvLine(TcpClient c, int timeoutMs) {
+        string buf = "";
+        int waited = 0;
+        while (waited < timeoutMs) {
+            string part = await c.RecvAsync(1024, 50);
+            if (part.Length == 0) {
+                if (buf.Length > 0) { return buf; }
+                return "";
+            }
+            buf = buf + part;
+            if (buf.IndexOf("\n") >= 0) { return buf; }
+            waited = waited + 50;
+        }
+        return buf;
+    }
+
+    static async int Run() {
+        Socket.Initialize();
+
+        // 1. 重复 Mount + Stop 零循环引用（不建连接也要零泄漏）
+        for (int i = 0; i < 2; i = i + 1) {
+            ProtocolBinding b0 = new ProtocolBinding("tcp", "127.0.0.1", 0, 1, 4096);
+            b0.protocol = new LineProtocol(1024);
+            b0.onMessage = HandleLine;
+            Worker w0 = b0.Mount();
+            w0.Stop();
+        }
+        Check(true, "mount and stop cycle-free");
+
+        // 2. 连接上限 SetMaxConnections(1) + 单帧业务异常隔离
+        TcpListener listener = new TcpListener("127.0.0.1", 0);
+        listener.Start();
+        int port = listener.GetPort();
+
+        ProtocolBinding bind = new ProtocolBinding("tcp", "127.0.0.1", port, 1, 4096);
+        bind.protocol = new LineProtocol(1024);
+        bind.onMessage = HandleLine;
+        Worker worker = bind.Mount();
+        worker.SetMaxConnections(1);
+
+        // 连接 1：应被放行并正常回显
+        TcpClient c1 = (await TcpClient.ConnectAsync("127.0.0.1", port))!;
+        nint s1 = await listener.AcceptAsync();
+        Socket.SetNonBlocking(s1);
+        worker.Dispatch(s1);
+        await Task.Delay(20);
+        Check(worker.GetConnectionCount() == 1, "first connection admitted");
+
+        int _w1 = await c1.SendAsync("ping\n");
+        string r1 = await Program.RecvLine(c1, 1000);
+        Check(r1 == "echo:ping\n", "first connection echo");
+
+        // 连接 2：超过上限 1，必须被拒绝，在线数保持 1
+        TcpClient c2 = (await TcpClient.ConnectAsync("127.0.0.1", port))!;
+        nint s2 = await listener.AcceptAsync();
+        Socket.SetNonBlocking(s2);
+        worker.Dispatch(s2);
+        await Task.Delay(30);
+        Check(worker.GetConnectionCount() == 1, "second connection rejected at max=1");
+        int _w2 = await c2.SendAsync("blocked\n");
+        string r2 = await c2.RecvAsync(256, 300);
+        Check(r2.Length == 0, "rejected connection receives EOF");
+        c2.Close();
+
+        // 连接 1 上连续发 boom + ok：第一帧异常仅隔离当前帧，第二帧仍正常回包
+        long failBefore = worker.CallbackFailureCount();
+        int _w3 = await c1.SendAsync("boom\nok\n");
+        string r3 = await Program.RecvLine(c1, 1000);
+        Check(r3 == "echo:ok\n", "next frame succeeds after callback exception");
+        Check(worker.CallbackFailureCount() == failBefore + 1, "callback failure counted");
+
+        // 关闭连接 1 后，连接数归零且新连接可正常接入
+        c1.Close();
+        for (int wait = 0; wait < 30 && worker.GetConnectionCount() > 0; wait = wait + 1) {
+            await Task.Delay(10);
+        }
+        Check(worker.GetConnectionCount() == 0, "connection count drops to 0 after close");
+
+        TcpClient c3 = (await TcpClient.ConnectAsync("127.0.0.1", port))!;
+        nint s3 = await listener.AcceptAsync();
+        Socket.SetNonBlocking(s3);
+        worker.Dispatch(s3);
+        int _w4 = await c3.SendAsync("after\n");
+        string r4 = await Program.RecvLine(c3, 1000);
+        Check(r4 == "echo:after\n", "new connection admitted after slot freed");
+        c3.Close();
+
+        for (int wait = 0; wait < 30 && worker.GetConnectionCount() > 0; wait = wait + 1) {
+            await Task.Delay(10);
+        }
+        worker.Stop();
+        listener.Stop();
+        for (int i = 0; i < 15; i = i + 1) { await Task.Delay(10); }
+        Console.WriteLine("failures=" + Convert.ToString(failures));
+        return failures == 0 ? 0 : 1;
+    }
+
+    static void Main() {
+        int r = await Run();
+        if (r != 0) { Environment.Exit(r); }
+    }
+}

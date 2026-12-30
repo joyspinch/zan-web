@@ -43,6 +43,16 @@
     "out": "tests/conformance/opt_wave38_core.out",
     "src": "tests/conformance/opt_wave38_core.zan"
   },
+  "protocol_binding_lifecycle": {
+    "arc": true,
+    "out": "tests/conformance/protocol_binding_lifecycle.out",
+    "src": "tests/conformance/protocol_binding_lifecycle.zan"
+  },
+  "protocol_server_multi": {
+    "arc": true,
+    "out": "tests/conformance/protocol_server_multi.out",
+    "src": "tests/conformance/protocol_server_multi.zan"
+  },
   "request_observer_lifecycle": {
     "arc": true,
     "out": "tests/conformance/request_observer_lifecycle.out",
@@ -158,5 +168,10 @@
     ],
     "out": "tests/conformance/web_zx_lock_and_sync_perm.out",
     "src": "tests/conformance/web_zx_lock_and_sync_perm.zan"
+  },
+  "ws_hub_auto_unregister": {
+    "arc": true,
+    "out": "tests/conformance/ws_hub_auto_unregister.out",
+    "src": "tests/conformance/ws_hub_auto_unregister.zan"
   }
 }

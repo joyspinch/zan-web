@@ -1,0 +1,10 @@
+ok mount and stop cycle-free
+ok first connection admitted
+ok first connection echo
+ok second connection rejected at max=1
+ok rejected connection receives EOF
+ok next frame succeeds after callback exception
+ok callback failure counted
+ok connection count drops to 0 after close
+ok new connection admitted after slot freed
+failures=0
