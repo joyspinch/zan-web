@@ -97,12 +97,12 @@ public partial class HttpContext {
         while (k < n) {
             int c = s[k] & 255;
             if ((c < 32 && c != 9) || c == 127) {
-                if (k > flush) { sb.Append(s.Substring(flush, k - flush)); }
+                if (k > flush) { sb.Append(new StringView((nint)s + (nint)flush, k - flush)); }
                 flush = k + 1;
             }
             k = k + 1;
         }
-        if (n > flush) { sb.Append(s.Substring(flush, n - flush)); }
+        if (n > flush) { sb.Append(new StringView((nint)s + (nint)flush, n - flush)); }
         return sb.ToString();
     }
 
@@ -139,12 +139,12 @@ public partial class HttpContext {
             int c = s[k] & 255;
             if (c < 32 || c == 127 || c == 59
                 || (isName && (c == 61 || c == 32))) {
-                if (k > flush) { sb.Append(s.Substring(flush, k - flush)); }
+                if (k > flush) { sb.Append(new StringView((nint)s + (nint)flush, k - flush)); }
                 flush = k + 1;
             }
             k = k + 1;
         }
-        if (n > flush) { sb.Append(s.Substring(flush, n - flush)); }
+        if (n > flush) { sb.Append(new StringView((nint)s + (nint)flush, n - flush)); }
         return sb.ToString();
     }
 
@@ -283,13 +283,13 @@ public partial class HttpContext {
                 int c = fileName[i] & 255;
                 if (c < 32 || c == 34 || c == 47 || c == 92 || c == 59) {
                     if (i > start) {
-                        safe.Append(fileName.Substring(start, i - start));
+                        safe.Append(new StringView((nint)fileName + (nint)start, i - start));
                     }
                     start = i + 1;
                 }
             }
             if (start < len) {
-                safe.Append(fileName.Substring(start, len - start));
+                safe.Append(new StringView((nint)fileName + (nint)start, len - start));
             }
             name = safe.ToString();
         }
